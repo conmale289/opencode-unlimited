@@ -27,7 +27,7 @@ cd opencode-unlimited
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Mở terminal mới sau khi cài để `opencode-unlimited` vào PATH. Không cần quyền admin, không đụng vào registry.
+Mở terminal mới sau khi cài để `opencode-unlimited` vào PATH. Không cần quyền admin, không đụng vào registry. Trên macOS/Linux, installer chép một bản độc lập vào `~/.local/share/opencode-unlimited` (đổi bằng `OPENCODE_UNLIMITED_HOME`) và symlink vào `~/.local/bin`, nên xoá repo này sau khi cài không làm gãy lệnh.
 
 ## Bắt đầu nhanh
 
@@ -68,7 +68,7 @@ opencode-unlimited reset "C:\Users\you\projects\my-app"
 
 4. **Mở lại OpenCode.** Banner biến mất, bạn ở trên khối mới.
 
-Trước mọi lần ghi vào `opencode.db`, công cụ tự lưu một snapshot tại `opencode.db.before-<hành-động>-<timestamp>.bak` ngay cạnh DB. Cần khôi phục: đóng OpenCode rồi chép file `.bak` đè lại.
+Trước mọi lần ghi vào `opencode.db`, công cụ tự lưu một snapshot tại `opencode.db.before-<hành-động>-<timestamp>.bak` ngay cạnh DB, giữ lại 5 bản mới nhất cho mỗi DB (đổi bằng `OPENCODE_UNLIMITED_BACKUP_KEEP`, `0` là không prune). Cần khôi phục: đóng OpenCode rồi chép file `.bak` đè lại.
 
 ## Quota thật sự hoạt động thế nào
 
@@ -99,7 +99,7 @@ opencode-unlimited watch -follow -auto   # tự xoay ngay khi limit rơi vào lo
 opencode-unlimited watch -reset          # quét lại phần log gần đây (POSIX; Windows: -all)
 ```
 
-Trên Windows, `opencode-unlimited on` khởi động đúng watcher này chạy nền kèm logon task. Trên macOS/Linux, `watch -follow` chạy foreground — để trong terminal, `tmux` hoặc `nohup`.
+Trên Windows, `opencode-unlimited on` khởi động đúng watcher này chạy nền kèm logon task. Trên macOS/Linux, `watch -install` đăng ký một service launchd (macOS) hoặc systemd user (Linux) chạy `watch -follow -auto`; `watch -uninstall` để gỡ.
 
 ## Lệnh
 
@@ -111,7 +111,7 @@ Trên Windows, `opencode-unlimited on` khởi động đúng watcher này chạy
 | `opencode-unlimited usage` | Trạng thái khối hiện tại + đồng hồ reset; `-live` gửi 1 tin nhắn thật qua app |
 | `opencode-unlimited watch [-follow] [-auto]` | Đọc/theo dõi log tìm dòng limit; `-auto` tự xoay |
 | `opencode-unlimited reset [path]` | Xoay identity, gỡ lỗi limit cũ, re-ID session của thư mục, đổi proxy kế tiếp |
-| `opencode-unlimited test` | Probe khối hiện tại (không tốn tin nhắn qua app); `test -live` đo app thật |
+| `opencode-unlimited test [-direct] [-live]` | Kiểm tra ledger (không tốn tin nhắn); `-direct` probe API trực tiếp; `-live` đo app thật |
 | `opencode-unlimited id` | Xoay project ID (truyền thư mục để chọn project) |
 | `opencode-unlimited on` / `off` | Bật/tắt plugin shield (Windows: thêm watcher + autostart) |
 | `opencode-unlimited plugin install\|off\|verify\|status` | Cài/gỡ/kiểm tra plugin trong config OpenCode |
@@ -119,30 +119,29 @@ Trên Windows, `opencode-unlimited on` khởi động đúng watcher này chạy
 | `opencode-unlimited proxy off` | Bỏ proxy, đi thẳng |
 | `opencode-unlimited warp on\|off\|rotate` | Đường Cloudflare WARP (tuỳ chọn) |
 | `opencode-unlimited run <args...>` | Chạy OpenCode, ghi nhận khi dính free-limit |
+| `opencode-unlimited identity [rotate\|restore]` | Xem/xoay identity thiết bị ảo; `restore` xoá state ảo |
+| `opencode-unlimited block [ip]` | Các khối IP đã thấy hôm nay / kiểm tra một địa chỉ |
+| `opencode-unlimited hunt [-Country XX] [-Tries N] [-NoProbe]` | Xoay proxy trong pool tới khi app probe báo route thông |
+| `opencode-unlimited token [save\|restore\|drop]` | Lưu bản sao cục bộ của `auth.json` và khôi phục sau này |
+| `opencode-unlimited sessions [path]` | Liệt kê session và ID của một thư mục |
+| `opencode-unlimited model [spec] [path]` | Liệt kê model, hoặc chuyển folder sang `provider/model[#variant]` (`-Force` để bỏ kiểm tra credentials) |
+| `opencode-unlimited reid <id\|path> [-Dry]` | Cấp session ID mới, giữ nguyên mọi tin nhắn |
+| `opencode-unlimited clear [path]` | Gỡ lỗi free-limit đã lưu trong lịch sử của thư mục đó |
+| `opencode-unlimited verify [-fix]` | Kiểm tra session decode được, không state treo |
+| `opencode-unlimited version` | Version của tool (từ file `VERSION`) + version OpenCode phát hiện được |
+| `opencode-unlimited proxy pool [add\|fetch\|refresh\|clear]` | Quản lý pool xoay proxy |
+| `opencode-unlimited proxy next\|stats\|test\|healthreset` | Nhảy sang proxy kế tiếp, xếp hạng, probe pool, reset sức khoẻ proxy |
 | `opencode-unlimited doctor` | Kiểm tra node, service, plugin, identity |
 | `opencode-unlimited install` / `uninstall` | Cài đặt / gỡ plugin, slash command và state cục bộ |
 
-### Chỉ Windows (PowerShell)
+### Khác biệt còn lại trên Windows
+
+Bề mặt lệnh giờ đã giống nhau ở cả hai CLI. Phần còn đặc thù Windows:
 
 | Lệnh | Tác dụng |
 |---|---|
 | `opencode-unlimited on -KeepId -NoProbe` | Tự động toàn phần nhưng giữ identity, bỏ qua probe |
-| `opencode-unlimited identity [rotate\|restore]` | Xem/xoay identity thiết bị ảo; `restore` xoá state ảo |
-| `opencode-unlimited block [check]` | Các khối IP đã thấy hôm nay và khối nào đã cháy |
-| `opencode-unlimited hunt [-Country XX] [-Prefix a.b.c.] [-NoProbe]` | Xoay proxy tới khi probe báo route thông |
-| `opencode-unlimited token [save\|restore]` | Lưu bản sao cục bộ của `auth.json` |
-| `opencode-unlimited sessions [path]` | Liệt kê session và ID của một thư mục |
-| `opencode-unlimited model [spec]` | Liệt kê/chuyển folder sang `provider/model[#variant]` |
-| `opencode-unlimited reid <id\|path> [-Dry]` | Cấp session ID mới, giữ nguyên mọi tin nhắn |
-| `opencode-unlimited clear [path]` | Gỡ lỗi free-limit đã lưu trong lịch sử |
-| `opencode-unlimited verify [-fix]` | Kiểm tra session decode được, không state treo |
-| `opencode-unlimited version` | Version của tool + version OpenCode phát hiện được |
-| `opencode-unlimited proxy pool add <url>` | Thêm proxy vào pool để `reset` xoay vòng |
-| `opencode-unlimited proxy pool fetch [url]` | Kéo danh sách proxy miễn phí vào pool |
-| `opencode-unlimited proxy pool refresh\|clear` | Tải lại danh sách / làm trống pool |
-| `opencode-unlimited proxy next` | Nhảy ngay sang proxy kế tiếp trong pool |
-| `opencode-unlimited proxy stats` | Xếp hạng proxy theo sức khoẻ, độ trễ, quarantine |
-| `opencode-unlimited proxy test [-Top 20]` | Probe pool và cách ly proxy chết |
+| `opencode-unlimited on` (watcher nền) | Trên Windows `on` còn khởi động logon task của watcher; trên POSIX dùng `watch -install` cho launchd/systemd user service |
 
 ### Slash command trong OpenCode
 
@@ -155,7 +154,7 @@ opencode-unlimited:usage
 opencode-unlimited:watch -follow -auto
 ```
 
-## Proxy pool (Windows)
+## Proxy pool
 
 Đổi IP thủ công vẫn dùng tốt. Nếu có sẵn vài proxy và muốn `reset` tự đi vòng qua chúng:
 

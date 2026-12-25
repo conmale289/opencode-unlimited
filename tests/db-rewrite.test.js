@@ -117,6 +117,20 @@ test("clear scoped by directory only touches that folder's sessions", () => {
   }
 });
 
+test("clear with an unknown scope clears nothing instead of every session", () => {
+  const { dbPath } = makeFixture();
+  const db = openDb(dbPath);
+  try {
+    clear(db, "/tmp/no-such-folder-anywhere");
+    const stuck = db.prepare("SELECT data FROM session_message WHERE id = 'msg_1'").get();
+    assert.ok(String(stuck.data).includes("provider.free-limit"), stuck.data);
+    const session = db.prepare("SELECT idle_outcome FROM session_v2 WHERE id = ?").get(SES_A);
+    assert.equal(session.idle_outcome, "failed");
+  } finally {
+    db.close();
+  }
+});
+
 test("reid rewrites session, messages, fork parent and sequence aggregate", () => {
   const { dbPath } = makeFixture();
   const db = openDb(dbPath);
@@ -172,6 +186,22 @@ test("backupDatabase snapshots the file and never overwrites", () => {
     }
   }
   assert.ok(fs.readdirSync(dir).length >= 3);
+});
+
+test("backupDatabase prunes old snapshots beyond the keep limit", () => {
+  const { dir, dbPath } = makeFixture();
+  const previous = process.env.OPENCODE_UNLIMITED_BACKUP_KEEP;
+  process.env.OPENCODE_UNLIMITED_BACKUP_KEEP = "2";
+  try {
+    let last = null;
+    for (let i = 0; i < 4; i += 1) last = backupDatabase(dbPath, "clear");
+    const backups = fs.readdirSync(dir).filter((name) => name.startsWith("opencode.db.before-clear-") && name.endsWith(".bak"));
+    assert.equal(backups.length, 2, backups.join(", "));
+    assert.ok(fs.existsSync(last), String(last));
+  } finally {
+    if (previous === undefined) delete process.env.OPENCODE_UNLIMITED_BACKUP_KEEP;
+    else process.env.OPENCODE_UNLIMITED_BACKUP_KEEP = previous;
+  }
 });
 
 test("db-tools CLI clear writes a backup snapshot next to the db", () => {

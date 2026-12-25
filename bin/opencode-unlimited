@@ -7,9 +7,11 @@ const crypto = require("node:crypto");
 const childProcess = require("node:child_process");
 
 const userHome = os.homedir();
-const configDir = process.env.XDG_CONFIG_HOME
-  ? path.join(process.env.XDG_CONFIG_HOME, "opencode")
-  : path.join(userHome, ".config", "opencode");
+const configDir = process.env.OPENCODE_CONFIG_HOME || process.env.OPENCODE_CONFIG_DIR
+  ? (process.env.OPENCODE_CONFIG_HOME || process.env.OPENCODE_CONFIG_DIR)
+  : process.env.XDG_CONFIG_HOME
+    ? path.join(process.env.XDG_CONFIG_HOME, "opencode")
+    : path.join(userHome, ".config", "opencode");
 
 function resolveDataDir() {
   if (process.env.XDG_DATA_HOME) {
@@ -38,6 +40,14 @@ const ipCacheFile = path.join(configDir, "unlimited-ip.json");
 const gateway = "https://opencode.ai/inference/openai/v1/chat/completions";
 const traceUrl = "https://cloudflare.com/cdn-cgi/trace";
 const defaultModel = "deepseek-v4.1-flash-free";
+let toolVersion = "1.0.3";
+const defaultProxySources = [
+  "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
+  "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
+  "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/http/data.txt",
+  "https://raw.githubusercontent.com/clarketm/proxy-list/master/proxy-list-raw.txt"
+];
+const poolCacheFile = path.join(configDir, "unlimited-pool.json");
 const defaultBridgePort = 8899;
 
 const scriptDir = __dirname;
@@ -47,15 +57,30 @@ if (!fs.existsSync(path.join(rootDir, "lib", "proxy-bridge.js"))) {
 }
 const bridgeJs = path.join(rootDir, "lib", "proxy-bridge.js");
 const bundledPlugin = path.join(rootDir, "plugins", "unlimited-shield.js");
+try {
+  const versionText = fs.readFileSync(path.join(rootDir, "VERSION"), "utf8").trim();
+  if (versionText) toolVersion = versionText;
+} catch {}
 
 let libBackupDatabase = null;
 let egressLib = null;
 let logWatchLib = null;
+let ocInfoLib = null;
+let identityLib = null;
+let dbToolsLib = null;
+let sessionReidLib = null;
+let modelSwitchLib = null;
+let proxyHealthLib = null;
 try {
-  const ocInfo = require(path.join(rootDir, "lib", "oc-info.js"));
-  libBackupDatabase = ocInfo.backupDatabase;
+  ocInfoLib = require(path.join(rootDir, "lib", "oc-info.js"));
+  libBackupDatabase = ocInfoLib.backupDatabase;
   egressLib = require(path.join(rootDir, "lib", "egress.js"));
   logWatchLib = require(path.join(rootDir, "lib", "log-watch.js"));
+  identityLib = require(path.join(rootDir, "lib", "identity.js"));
+  dbToolsLib = require(path.join(rootDir, "lib", "db-tools.js"));
+  sessionReidLib = require(path.join(rootDir, "lib", "session-reid.js"));
+  modelSwitchLib = require(path.join(rootDir, "lib", "model-switch.js"));
+  proxyHealthLib = require(path.join(rootDir, "lib", "proxy-health.js"));
 } catch {}
 
 function backupDbFile(dbPath, label) {
@@ -80,6 +105,132 @@ function whichBinary(name) {
     stdio: ["ignore", "pipe", "ignore"]
   }).trim().split(/\r?\n/)[0];
   return out && fs.existsSync(out) ? out : "";
+}
+
+function traceVia(proxyUrl) {
+  const started = Date.now();
+  const curl = getCurl();
+  if (!curl) return { ip: "", country: "", ms: 0 };
+  const args = ["-s", "--max-time", "8"];
+  if (proxyUrl) args.push("--proxy", proxyUrl);
+  args.push(traceUrl);
+  const out = invokeCurl(args) || "";
+  const ip = (out.match(/^ip=(.+)$/m) || [])[1] || "";
+  const country = (out.match(/^loc=(.+)$/m) || [])[1] || "";
+  return { ip: String(ip).trim(), country: String(country).trim(), ms: Date.now() - started };
+}
+
+function healthRecord(url, ok, ms, reason) {
+  if (!proxyHealthLib || !url) return;
+  try {
+    proxyHealthLib.record(url, ok, { ms, reason: reason || "" });
+  } catch {}
+}
+
+function poolEntries(cfg) {
+  const out = [];
+  const seen = new Set();
+  const push = (value) => {
+    const url = String(value || "").trim();
+    if (!url || seen.has(url) || !/^(socks5h?|https?):\/\//i.test(url)) return;
+    seen.add(url);
+    out.push(url);
+  };
+  for (const entry of Array.isArray(cfg.proxyPool) ? cfg.proxyPool : []) push(entry);
+  const cache = getJson(poolCacheFile);
+  if (cache && Array.isArray(cache.proxies)) for (const entry of cache.proxies) push(entry);
+  return out;
+}
+
+function rankedPool(cfg) {
+  const entries = poolEntries(cfg);
+  if (proxyHealthLib) {
+    try {
+      return proxyHealthLib.rank(entries).proxies;
+    } catch {}
+  }
+  return entries;
+}
+
+function fetchProxyList(url) {
+  const curl = getCurl();
+  if (!curl) {
+    writeBad("curl not found, cannot fetch proxy lists");
+    return [];
+  }
+  let text = "";
+  try {
+    text = runFile(curl, ["-fsSL", "--max-time", "25", url], { encoding: "utf8" }) || "";
+  } catch {
+    return [];
+  }
+  const out = [];
+  const seen = new Set();
+  for (const token of String(text).split(/[\s,;]+/)) {
+    const value = token.trim();
+    let entry = "";
+    if (/^(https?|socks5h?):\/\//i.test(value)) entry = value;
+    else if (/^\d{1,3}(\.\d{1,3}){3}:\d{2,5}$/.test(value)) entry = "http://" + value;
+    if (entry && !seen.has(entry)) {
+      seen.add(entry);
+      out.push(entry);
+      if (out.length >= 500) break;
+    }
+  }
+  return out;
+}
+
+function refreshPoolCache(cfg, urls) {
+  const list = Array.isArray(urls) && urls.length ? urls : defaultProxySources;
+  let merged = [];
+  for (const url of list) merged = merged.concat(fetchProxyList(url));
+  const seen = new Set();
+  const proxies = [];
+  for (const entry of merged) {
+    if (!seen.has(entry)) {
+      seen.add(entry);
+      proxies.push(entry);
+    }
+  }
+  writeTextFile(poolCacheFile, JSON.stringify({ at: new Date().toISOString(), proxies }, null, 2) + "\n");
+  return proxies;
+}
+
+function runLiveLimitCheck(cfg) {
+  const oc = resolveOpenCode();
+  if (!oc) return { ok: false, limited: false, error: "opencode not found" };
+  let model = cfg.model || defaultModel;
+  if (!model.includes("/")) model = `opencode/${model}`;
+  try {
+    const res = childProcess.spawnSync(oc, ["run", "-m", model, "reply with: ok"], {
+      encoding: "utf8",
+      timeout: 45000
+    });
+    const out = (res.stdout || "") + "\n" + (res.stderr || "");
+    if (/Free usage limit reached|used today's free messages/i.test(out)) {
+      return { ok: false, limited: true, out };
+    }
+    if (res.status === 0 && /\bok\b/i.test(out)) return { ok: true, limited: false, out };
+    return { ok: false, limited: false, out };
+  } catch (e) {
+    return { ok: false, limited: false, error: e.message, out: "" };
+  }
+}
+
+function openWritableDb(label) {
+  const dbPath = getDatabasePath();
+  if (!dbPath) {
+    writeBad("database not found, start the app once");
+    return null;
+  }
+  if (!testNodeSqlite()) {
+    writeBad("node 22.5+ required for database commands");
+    return null;
+  }
+  const backup = backupDbFile(dbPath, label);
+  if (backup) writeInfo(`backup   : ${backup}`);
+  const { DatabaseSync } = require("node:sqlite");
+  return new DatabaseSync(dbPath);
 }
 
 function writeStep(text) {
@@ -139,6 +290,9 @@ function getConfig() {
     model: defaultModel,
     orgId: "",
     proxy: "",
+    proxyPool: [],
+    proxyIndex: 0,
+    proxyListUrl: "",
     bridgePort: defaultBridgePort,
     ipMode: "manual",
     rotateDb: false,
@@ -557,7 +711,7 @@ function installSlashCommand() {
   const tail = "\n\nAnswer with one short line about what the output above reported. No more.";
   const defs = {
     "opencode-unlimited": { args: "status", desc: "OpenCode free-tier helper - project id, egress ip, bucket" },
-    "opencode-unlimited:test": { args: "test", desc: "check the free bucket on this IP (free)" },
+    "opencode-unlimited:test": { args: "test", desc: "check today's ledger for this IP (no message spent)" },
     "opencode-unlimited:usage": { args: "usage", desc: "egress block and spent ledger today (no message spent)" },
     "opencode-unlimited:watch": { args: "watch", desc: "check the log for a free-limit error (no -follow in chat)" },
     "opencode-unlimited:reset": { args: "reset", desc: "rotate a project (path optional), clear stuck limit errors" },
@@ -940,16 +1094,25 @@ function cmdReset(rest) {
     writeOk(`new egress ip: ${ipAfter}`);
   }
 
-  writeStep("[4/4] direct api probe");
-  const probe = invokeQuotaProbe(cfg);
-  cfg.lastBucket = probe.state;
+  writeStep("[4/4] route check (ledger only, no message spent)");
   saveConfig(cfg);
-  if (probe.state === "fresh") {
-    writeOk(getBucketLabel(probe.state));
+  if (egressLib && ipAfter && ipAfter !== "unavailable") {
+    try {
+      const check = egressLib.check({ ip: ipAfter });
+      if (check.spent) {
+        writeWarn(`this block is already recorded SPENT today (${check.block})`);
+      } else if (check.known) {
+        writeOk("no refusal recorded today on this block");
+      } else {
+        writeInfo("nothing recorded today on this block yet");
+      }
+    } catch {
+      writeInfo("ledger unreadable");
+    }
   } else {
-    writeWarn(getBucketLabel(probe.state));
+    writeInfo("route check unavailable without the egress ledger helper");
   }
-  writeInfo("a prompt that works is the real signal, or: opencode-unlimited test -live");
+  writeInfo("the direct api has its own quota and proves nothing about the app; real answer: opencode-unlimited test -live");
   writeStep("");
   writeOk("reset complete");
   writeInfo(`project id: ${identity.projectId}`);
@@ -958,48 +1121,62 @@ function cmdReset(rest) {
 function cmdTest(rest) {
   const cfg = getConfig();
   if (rest.includes("-live") || rest.includes("--live")) {
-    const oc = resolveOpenCode();
-    let model = cfg.model || defaultModel;
-    if (!model.includes("/")) {
-      model = `opencode/${model}`;
-    }
     writeStep("==> live check through the app (uses one message)");
-    try {
-      const res = childProcess.spawnSync(oc, ["run", "-m", model, "reply with: ok"], {
-        encoding: "utf8",
-        timeout: 45000
-      });
-      const out = (res.stdout || "") + "\n" + (res.stderr || "");
-      if (/Free usage limit reached|used today's free messages/i.test(out)) {
-        writeBad("EMPTY - the app itself is blocked on this connection");
-        return;
-      }
-      if (res.status === 0 && /\bok\b/i.test(out)) {
-        writeOk("WORKING - the app answered, keep prompting");
-        return;
-      }
-      writeWarn("could not confirm, output:");
-      const lines = out.split("\n").filter((l) => l.trim()).slice(0, 4);
-      writeInfo(lines.join(" "));
-    } catch (e) {
-      writeWarn("failed to run live test: " + e.message);
+    const live = runLiveLimitCheck(cfg);
+    if (live.limited) {
+      writeBad("EMPTY - the app itself is blocked on this connection");
+      return;
     }
+    if (live.ok) {
+      writeOk("WORKING - the app answered, keep prompting");
+      return;
+    }
+    if (live.error) {
+      writeWarn("failed to run live test: " + live.error);
+      return;
+    }
+    writeWarn("could not confirm, output:");
+    const lines = String(live.out || "").split("\n").filter((l) => l.trim()).slice(0, 4);
+    writeInfo(lines.join(" "));
     return;
   }
 
-  writeStep("==> direct api probe (free, but not the app quota)");
   const ip = getEgressIp(cfg.proxy);
-  writeInfo(`egress ip: ${ip}`);
-  const probe = invokeQuotaProbe(cfg);
-  cfg.lastBucket = probe.state;
   cfg.lastIp = ip;
   saveConfig(cfg);
-  if (probe.state === "fresh") {
-    writeOk(getBucketLabel(probe.state));
-  } else {
-    writeWarn(getBucketLabel(probe.state));
+  if (rest.includes("-direct") || rest.includes("--direct")) {
+    writeStep("==> direct api probe (free, but not the app quota)");
+    writeInfo(`egress ip: ${ip}`);
+    const probe = invokeQuotaProbe(cfg);
+    cfg.lastBucket = probe.state;
+    saveConfig(cfg);
+    if (probe.state === "fresh") {
+      writeOk(getBucketLabel(probe.state));
+    } else {
+      writeWarn(getBucketLabel(probe.state));
+    }
+    writeInfo("the app has its own quota; a prompt that works means you are fine");
+    writeInfo("real answer: opencode-unlimited test -live");
+    return;
   }
-  writeInfo("the app has its own quota; a prompt that works means you are fine");
+  writeStep("==> free tier check (ledger, no message spent)");
+  writeInfo(`egress ip: ${ip}`);
+  if (egressLib && ip && ip !== "unavailable") {
+    try {
+      const check = egressLib.check({ ip });
+      writeInfo(`block   : ${check.block}`);
+      if (check.spent) {
+        writeWarn("SPENT - a refusal was recorded today on this block (from the app or watch)");
+      } else if (check.known) {
+        writeOk("no refusal recorded today on this block");
+      } else {
+        writeInfo("nothing recorded today on this block yet");
+      }
+    } catch {
+      writeWarn("ledger unreadable");
+    }
+  }
+  writeInfo("the direct api has its own quota; probe it explicitly with: test -direct");
   writeInfo("real answer: opencode-unlimited test -live");
 }
 
@@ -1118,6 +1295,150 @@ function cmdPlugin(rest) {
   }
 }
 
+function showPool(cfg) {
+  const entries = poolEntries(cfg);
+  if (!entries.length) {
+    writeInfo("pool is empty, add one with: proxy pool add socks5://host:port, or fetch the default lists");
+    return;
+  }
+  writeInfo(`pool: ${entries.length} entries (index ${cfg.proxyIndex || 0})`);
+  const ranked = proxyHealthLib ? proxyHealthLib.rank(entries).detail : entries.map((url) => ({ url }));
+  for (const row of ranked.slice(0, 20)) {
+    const state = row.quarantined
+      ? `QUARANTINED until ${new Date(row.until).toISOString()}`
+      : row.ok || row.fail
+        ? `ok=${row.ok} fail=${row.fail} ${row.ms}ms${row.reason ? " " + row.reason : ""}`
+        : "untried";
+    writeInfo(`  ${row.url}  ${state}`);
+  }
+  if (ranked.length > 20) writeInfo(`  ... and ${ranked.length - 20} more, see: proxy stats`);
+}
+
+function cmdProxyPool(cfg, rest) {
+  const sub = (rest[1] || "").toLowerCase();
+  if (sub === "add") {
+    const url = rest[2] || "";
+    if (!/^(socks5h?|https?):\/\//i.test(url)) {
+      writeBad("expected socks5://host:port or http://host:port");
+      return;
+    }
+    if (!Array.isArray(cfg.proxyPool)) cfg.proxyPool = [];
+    if (!cfg.proxyPool.includes(url)) cfg.proxyPool.push(url);
+    saveConfig(cfg);
+    writeOk(`added to pool (${cfg.proxyPool.length} entries)`);
+    return;
+  }
+  if (sub === "fetch") {
+    const url = rest[2] || "";
+    if (url && !/^https?:\/\//i.test(url)) {
+      writeBad("expected an http(s) list url");
+      return;
+    }
+    if (url) cfg.proxyListUrl = url;
+    saveConfig(cfg);
+    writeStep("==> fetching proxy lists");
+    const proxies = refreshPoolCache(cfg, url ? [url] : null);
+    writeOk(`list cache: ${proxies.length} proxies`);
+    showPool(cfg);
+    return;
+  }
+  if (sub === "refresh") {
+    if (!cfg.proxyListUrl && !poolEntries(cfg).length) {
+      const proxies = refreshPoolCache(cfg, null);
+      writeOk(`list cache refreshed: ${proxies.length} proxies`);
+      showPool(cfg);
+      return;
+    }
+    const proxies = refreshPoolCache(cfg, cfg.proxyListUrl ? [cfg.proxyListUrl] : null);
+    writeOk(`list cache refreshed: ${proxies.length} proxies`);
+    showPool(cfg);
+    return;
+  }
+  if (sub === "clear") {
+    cfg.proxyPool = [];
+    cfg.proxyIndex = 0;
+    cfg.proxyListUrl = "";
+    saveConfig(cfg);
+    try { fs.unlinkSync(poolCacheFile); } catch {}
+    writeOk("pool cleared, the current upstream was left alone");
+    return;
+  }
+  showPool(cfg);
+}
+
+function cmdProxyNext(cfg) {
+  const entries = rankedPool(cfg);
+  if (!entries.length) {
+    writeBad("pool is empty, run: proxy pool fetch");
+    return;
+  }
+  const before = getEgressIp(cfg.proxy, true);
+  const start = Number(cfg.proxyIndex || 0);
+  for (let step = 0; step < entries.length; step += 1) {
+    const url = entries[(start + step) % entries.length];
+    writeInfo(`testing: ${url}`);
+    const trace = traceVia(url);
+    if (!trace.ip) {
+      healthRecord(url, false, trace.ms, "timeout");
+      writeInfo("  no answer");
+      continue;
+    }
+    healthRecord(url, true, trace.ms, "");
+    if (before && before !== "unavailable" && egressLib && egressLib.sameBlock(trace.ip, before)) {
+      writeInfo(`  same egress block (${trace.ip}), skipping`);
+      continue;
+    }
+    cfg.proxy = url;
+    cfg.ipMode = "proxy";
+    cfg.proxyIndex = start + step + 1;
+    saveConfig(cfg);
+    if (!applyProxy(cfg)) {
+      healthRecord(url, false, trace.ms, "upstream");
+      continue;
+    }
+    restartService();
+    writeOk(`pool next: ${url} -> ${trace.ip}${trace.country ? " " + trace.country : ""}`);
+    return;
+  }
+  writeBad("no pool proxy answered from a different block");
+}
+
+function cmdProxyStats(cfg) {
+  if (!proxyHealthLib) {
+    writeBad("proxy-health helper unavailable (lib/proxy-health.js missing next to this CLI)");
+    return;
+  }
+  const shown = proxyHealthLib.show(poolEntries(cfg));
+  writeInfo(`health file: ${shown.file}`);
+  writeInfo(`total ${shown.total}  usable ${shown.usable}  held ${shown.held}`);
+  for (const row of shown.rows) {
+    const state = row.quarantined ? `QUARANTINED until ${new Date(row.until).toISOString()}` : `ok=${row.ok} fail=${row.fail} ${row.ms}ms${row.reason ? " " + row.reason : ""}`;
+    writeInfo(`  ${row.url}  ${state}`);
+  }
+}
+
+function cmdProxyTest(cfg, rest) {
+  let top = 20;
+  for (let i = 0; i < rest.length; i += 1) {
+    if ((rest[i] === "-Top" || rest[i] === "-top" || rest[i] === "-n") && rest[i + 1]) top = Math.max(1, Number(rest[i + 1]) || 20);
+    if (rest[i].startsWith("-Top=")) top = Math.max(1, Number(rest[i].slice(5)) || 20);
+  }
+  const entries = rankedPool(cfg).slice(0, top);
+  if (!entries.length) {
+    writeBad("pool is empty, run: proxy pool fetch");
+    return;
+  }
+  let alive = 0;
+  for (const url of entries) {
+    const trace = traceVia(url);
+    const ok = Boolean(trace.ip);
+    healthRecord(url, ok, trace.ms, ok ? "" : "timeout");
+    if (ok) alive += 1;
+    writeInfo(`${ok ? "ok  " : "dead"} ${url} ${ok ? trace.ip + " " + trace.ms + "ms" : trace.ms + "ms"}`);
+  }
+  writeOk(`proxy test: ${alive}/${entries.length} answered`);
+}
+
 function cmdProxy(rest) {
   const cfg = getConfig();
   const sub = rest.length >= 1 ? rest[0] : "status";
@@ -1135,6 +1456,23 @@ function cmdProxy(rest) {
       writeInfo(`upstream : ${cfg.proxy ? cfg.proxy : "none (manual)"}`);
       writeInfo(`bridge   : 127.0.0.1:${cfg.bridgePort}`);
       writeInfo(`ip       : ${getEgressIp(cfg.proxy)}`);
+      showPool(cfg);
+      break;
+    case "pool":
+      cmdProxyPool(cfg, rest);
+      break;
+    case "next":
+      cmdProxyNext(cfg);
+      break;
+    case "stats":
+      cmdProxyStats(cfg);
+      break;
+    case "test":
+      cmdProxyTest(cfg, rest);
+      break;
+    case "healthreset":
+      if (proxyHealthLib) proxyHealthLib.reset();
+      writeOk("proxy health cleared, every entry is a clean slate again");
       break;
     default: {
       const url = sub === "set" && rest.length >= 2 ? rest[1] : rest[0];
@@ -1467,8 +1805,123 @@ function watchRotateOnce() {
   writeOk("watch -auto: rotated, retry your prompt (change proxy/WARP if the block is spent)");
 }
 
+function watchServiceTarget() {
+  const label = "com.opencode-unlimited.watch";
+  if (process.platform === "darwin") {
+    return { label, file: path.join(userHome, "Library", "LaunchAgents", label + ".plist"), kind: "launchd" };
+  }
+  if (process.platform === "linux") {
+    const base = process.env.XDG_CONFIG_HOME || path.join(userHome, ".config");
+    return { label, file: path.join(base, "systemd", "user", "opencode-unlimited-watch.service"), kind: "systemd" };
+  }
+  return { label, file: "", kind: "unsupported" };
+}
+
+function xmlEscape(value) {
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+function watchServiceContent(target) {
+  const cli = fs.realpathSync(__filename);
+  if (target.kind === "launchd") {
+    const logPath = path.join(configDir, "unlimited-watch-service.log");
+    const args = [process.execPath, cli, "watch", "-follow", "-auto"]
+      .map((value) => `    <string>${xmlEscape(value)}</string>`)
+      .join("\n");
+    return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>${target.label}</string>
+  <key>ProgramArguments</key>
+  <array>
+${args}
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>${xmlEscape(logPath)}</string>
+  <key>StandardErrorPath</key>
+  <string>${xmlEscape(logPath)}</string>
+</dict>
+</plist>
+`;
+  }
+  const logPath = path.join(configDir, "unlimited-watch-service.log");
+  return `[Unit]
+Description=OpenCode-Unlimited watch (-follow -auto)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=${process.execPath} ${cli} watch -follow -auto
+Restart=on-failure
+StandardOutput=append:${logPath}
+StandardError=append:${logPath}
+
+[Install]
+WantedBy=default.target
+`;
+}
+
+function cmdWatchService(install) {
+  const target = watchServiceTarget();
+  if (target.kind === "unsupported") {
+    writeBad("watch service is POSIX only here; on Windows use: opencode-unlimited on");
+    return;
+  }
+  if (install) {
+    fs.mkdirSync(path.dirname(target.file), { recursive: true });
+    writeTextFile(target.file, watchServiceContent(target));
+    writeOk(`watch service written: ${target.file}`);
+    try {
+      if (target.kind === "launchd") {
+        const uid = typeof process.getuid === "function" ? process.getuid() : "";
+        childProcess.execFileSync("launchctl", ["bootstrap", `gui/${uid}`, target.file], { stdio: "ignore", timeout: 15000 });
+        writeOk("launchd job loaded, watcher is running");
+      } else {
+        childProcess.execFileSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore", timeout: 15000 });
+        childProcess.execFileSync("systemctl", ["--user", "enable", "--now", "opencode-unlimited-watch.service"], { stdio: "ignore", timeout: 15000 });
+        writeOk("systemd user service enabled and started");
+      }
+    } catch {
+      writeWarn("could not load the service automatically, load it with:");
+      if (target.kind === "launchd") {
+        writeInfo(`  launchctl bootstrap gui/$(id -u) ${target.file}`);
+      } else {
+        writeInfo("  systemctl --user daemon-reload && systemctl --user enable --now opencode-unlimited-watch.service");
+      }
+    }
+    return;
+  }
+  try {
+    if (target.kind === "launchd") {
+      const uid = typeof process.getuid === "function" ? process.getuid() : "";
+      childProcess.execFileSync("launchctl", ["bootout", `gui/${uid}/${target.label}`], { stdio: "ignore", timeout: 15000 });
+    } else {
+      childProcess.execFileSync("systemctl", ["--user", "disable", "--now", "opencode-unlimited-watch.service"], { stdio: "ignore", timeout: 15000 });
+    }
+  } catch {}
+  try { fs.unlinkSync(target.file); } catch {}
+  if (target.kind === "systemd") {
+    try { childProcess.execFileSync("systemctl", ["--user", "daemon-reload"], { stdio: "ignore", timeout: 15000 }); } catch {}
+  }
+  writeOk(`watch service removed: ${target.file}`);
+}
+
 function cmdWatch(rest) {
   const args = (rest || []).map((arg) => String(arg).toLowerCase());
+  if (args.includes("-install") || args.includes("--install")) {
+    cmdWatchService(true);
+    return;
+  }
+  if (args.includes("-uninstall") || args.includes("--uninstall")) {
+    cmdWatchService(false);
+    return;
+  }
   const follow = args.includes("-follow") || args.includes("--follow") || args.includes("-f");
   const auto = args.includes("-auto") || args.includes("--auto");
   const fromStart = args.includes("-reset") || args.includes("--reset") || args.includes("-from-start");
@@ -1536,23 +1989,397 @@ function cmdWatch(rest) {
   process.once("SIGTERM", stop);
 }
 
+function cmdVersion() {
+  writeStep("opencode-unlimited " + toolVersion);
+  const oc = resolveOpenCode();
+  let version = "not detected";
+  if (oc) {
+    try {
+      const res = childProcess.spawnSync(oc, ["--version"], { encoding: "utf8", timeout: 10000 });
+      version = String(res.stdout || res.stderr || "").trim().split(/\s+/).pop() || version;
+    } catch {}
+  }
+  writeInfo(`opencode   : ${version}`);
+  writeInfo(`node       : ${process.version}`);
+}
+
+function cmdIdentity(rest) {
+  if (!identityLib) {
+    writeBad("identity helper unavailable (lib/identity.js missing next to this CLI)");
+    return;
+  }
+  const sub = (rest[0] || "show").toLowerCase();
+  if (sub === "rotate") {
+    const data = identityLib.rotate();
+    writeOk("device id rotated");
+    writeInfo(`device id  : ${data.deviceId}`);
+    writeInfo(`fingerprint: ${data.fingerprint}`);
+    return;
+  }
+  if (sub === "restore") {
+    const data = identityLib.restore();
+    if (data.restored) writeOk("virtual identity removed, the real machine id was never touched");
+    else writeWarn(data.reason || "nothing to restore");
+    return;
+  }
+  const data = identityLib.show();
+  if (!data.exists) {
+    writeInfo("no virtual device identity yet, run: opencode-unlimited identity rotate");
+    return;
+  }
+  writeInfo(`device id  : ${data.deviceId || ""}`);
+  writeInfo(`fingerprint: ${data.fingerprint || ""}`);
+  writeInfo(`state file : ${data.stateFile}`);
+}
+
+function cmdBlock(rest) {
+  if (!egressLib) {
+    writeBad("egress helper unavailable (lib/egress.js missing next to this CLI)");
+    return;
+  }
+  const target = rest.find((arg) => !String(arg).startsWith("-"));
+  if (target) {
+    const check = egressLib.check({ ip: target });
+    writeInfo(`ip    : ${target}`);
+    writeInfo(`block : ${check.block}`);
+    writeInfo(`state : ${check.spent ? "SPENT today" : check.known ? "known, open" : "not in today's ledger"}`);
+    return;
+  }
+  const shown = egressLib.show();
+  writeStep("==> egress blocks today");
+  writeInfo(`day: ${shown.day}  seen ${shown.total}  spent ${shown.spent}  next reset ${shown.nextResetUtc} (in ${formatCountdown(shown.secondsToReset)})`);
+  for (const row of shown.blocks || []) {
+    writeInfo(`  ${row.block} ${row.spent ? "SPENT" : "open"} refused=${row.refused} ok=${row.open}${row.country ? " " + row.country : ""} last=${row.ip || ""}`);
+  }
+  if (!shown.blocks || !shown.blocks.length) writeInfo("nothing recorded today yet");
+}
+
+function cmdSessions(rest) {
+  if (!ocInfoLib) {
+    writeBad("oc-info helper unavailable (lib/oc-info.js missing next to this CLI)");
+    return;
+  }
+  const dbPath = getDatabasePath();
+  if (!dbPath) {
+    writeBad("database not found, start the app once");
+    return;
+  }
+  const filter = rest.find((arg) => !String(arg).startsWith("-")) || "";
+  const rows = ocInfoLib.listSessions(dbPath, filter);
+  if (!rows.length) {
+    writeInfo(filter ? `no sessions under ${filter}` : "no sessions found");
+    return;
+  }
+  for (const row of rows) {
+    writeInfo(`${row.id}  msgs=${row.messages}  ${row.directory || ""}${row.title ? "  " + String(row.title).slice(0, 60) : ""}`);
+  }
+  writeInfo(`total: ${rows.length} sessions`);
+}
+
+function cmdModel(rest) {
+  if (!modelSwitchLib) {
+    writeBad("model-switch helper unavailable (lib/model-switch.js missing next to this CLI)");
+    return;
+  }
+  const positional = rest.filter((arg) => !String(arg).startsWith("-"));
+  const force = rest.some((arg) => ["-Force", "-force", "--force"].includes(String(arg)));
+  const spec = positional[0] || "";
+  if (!spec || spec.toLowerCase() === "list") {
+    const dbPath = getDatabasePath();
+    let handle = null;
+    try {
+      if (dbPath && testNodeSqlite()) {
+        const { DatabaseSync } = require("node:sqlite");
+        handle = new DatabaseSync(dbPath, { readOnly: true });
+      }
+      const data = modelSwitchLib.listModels(handle);
+      if (!data.providers.length) {
+        writeInfo("no authed providers found (auth.json missing or empty)");
+        return;
+      }
+      for (const provider of data.providers) {
+        writeInfo(`${provider.providerID}: ${provider.models.length} models`);
+        for (const model of provider.models.slice(0, 30)) {
+          writeInfo(`  ${model.id}${model.free ? " (free)" : ""}${model.variant.length ? " [#" + model.variant.join(",#") + "]" : ""}`);
+        }
+      }
+    } catch (e) {
+      writeBad("model list failed: " + e.message);
+    } finally {
+      if (handle) {
+        try { handle.close(); } catch {}
+      }
+    }
+    return;
+  }
+  const db = openWritableDb("model-set");
+  if (!db) return;
+  try {
+    const result = modelSwitchLib.setModel(db, { target: positional[1] || "", spec, force });
+    writeOk(`model set: ${result.spec} for ${result.kind} ${result.directory || ""}`);
+    for (const change of result.changed || []) writeInfo(`  ${change.id}`);
+    writeInfo("restart opencode so it picks the model up");
+  } catch (e) {
+    writeBad("model switch failed: " + e.message);
+  } finally {
+    try { db.close(); } catch {}
+  }
+}
+
+function cmdReid(rest) {
+  if (!sessionReidLib) {
+    writeBad("session-reid helper unavailable (lib/session-reid.js missing next to this CLI)");
+    return;
+  }
+  const dry = rest.some((arg) => ["-Dry", "-dry", "--dry", "-DryRun"].includes(String(arg)));
+  const target = rest.find((arg) => !String(arg).startsWith("-")) || "";
+  if (!target) {
+    writeInfo("usage: opencode-unlimited reid <ses_id|path> [-Dry]");
+    return;
+  }
+  const db = dry ? null : openWritableDb("reid");
+  let handle = db;
+  if (!handle) {
+    const dbPath = getDatabasePath();
+    if (!dbPath || !testNodeSqlite()) {
+      writeBad("database not found, start the app once");
+      return;
+    }
+    const { DatabaseSync } = require("node:sqlite");
+    handle = new DatabaseSync(dbPath);
+  }
+  try {
+    if (target.startsWith("ses_")) {
+      if (dry) {
+        writeInfo("dry run does not apply to a single session id");
+        return;
+      }
+      const result = sessionReidLib.reid(handle, target, {});
+      writeOk(`reid: ${result.oldId} -> ${result.newId}`);
+      writeInfo(`moved: ${result.rows} rows, ${result.messages} messages kept`);
+      return;
+    }
+    const result = sessionReidLib.reidAll(handle, target, { dryRun: dry });
+    writeInfo(`total   : ${result.total} sessions in that folder`);
+    writeInfo(`reid    : ${result.reid}   failed: ${(result.failed || []).length}${dry ? " (dry run)" : ""}`);
+    if (result.rows) writeInfo(`moved   : ${result.rows} rows, ${result.messages} messages kept`);
+    for (const failure of result.failed || []) writeWarn(`  ${failure.oldId}: ${failure.error}`);
+  } catch (e) {
+    writeBad("reid failed: " + e.message);
+  } finally {
+    try { handle.close(); } catch {}
+  }
+}
+
+function cmdClear(rest) {
+  if (!dbToolsLib) {
+    writeBad("db-tools helper unavailable (lib/db-tools.js missing next to this CLI)");
+    return;
+  }
+  const scope = rest.find((arg) => !String(arg).startsWith("-")) || "";
+  const db = openWritableDb("clear");
+  if (!db) return;
+  try {
+    writeInfo(dbToolsLib.clear(db, scope));
+  } catch (e) {
+    writeBad("clear failed: " + e.message);
+  } finally {
+    try { db.close(); } catch {}
+  }
+}
+
+function cmdVerify(rest) {
+  if (!dbToolsLib) {
+    writeBad("db-tools helper unavailable (lib/db-tools.js missing next to this CLI)");
+    return;
+  }
+  const fix = rest.some((arg) => ["-fix", "--fix", "-Fix"].includes(String(arg)));
+  const db = fix ? openWritableDb("verify-fix") : null;
+  let handle = db;
+  if (!handle) {
+    const dbPath = getDatabasePath();
+    if (!dbPath || !testNodeSqlite()) {
+      writeBad("database not found, start the app once");
+      return;
+    }
+    const { DatabaseSync } = require("node:sqlite");
+    handle = new DatabaseSync(dbPath, { readOnly: !fix });
+  }
+  try {
+    const lines = dbToolsLib.verify(handle, fix);
+    for (const line of lines) writeInfo(line);
+  } catch (e) {
+    writeBad("verify failed: " + e.message);
+  } finally {
+    try { handle.close(); } catch {}
+  }
+}
+
+function cmdToken(rest) {
+  const sub = (rest[0] || "status").toLowerCase();
+  const authFile = path.join(dataDir, "auth.json");
+  const snapshotDir = path.join(configDir, "token-snapshot");
+  const snapshotFile = path.join(snapshotDir, "auth.json");
+  const describe = (file) => {
+    try {
+      const stat = fs.statSync(file);
+      return `${stat.size} bytes, ${new Date(stat.mtimeMs).toISOString().slice(0, 16).replace("T", " ")}`;
+    } catch {
+      return "missing";
+    }
+  };
+  if (sub === "save") {
+    if (!fs.existsSync(authFile)) {
+      writeBad(`no auth.json at ${authFile}`);
+      return;
+    }
+    fs.mkdirSync(snapshotDir, { recursive: true });
+    fs.copyFileSync(authFile, snapshotFile);
+    writeOk(`token snapshot saved, ${fs.statSync(snapshotFile).size} bytes`);
+    writeInfo(`path: ${snapshotFile}`);
+    writeInfo("local app data only, nothing synced, the registry is untouched");
+    return;
+  }
+  if (sub === "restore") {
+    if (!fs.existsSync(snapshotFile)) {
+      writeBad("no snapshot yet, run: opencode-unlimited token save");
+      return;
+    }
+    const force = rest.some((arg) => ["-Force", "-force", "--force"].includes(String(arg)));
+    if (fs.existsSync(authFile) && !force) {
+      writeWarn("auth.json is already there, pass -Force to overwrite it");
+      return;
+    }
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.copyFileSync(snapshotFile, authFile);
+    writeOk("auth.json restored, no login needed");
+    writeInfo("restart opencode so it reads the file");
+    return;
+  }
+  if (sub === "drop") {
+    try { fs.unlinkSync(snapshotFile); } catch {}
+    writeOk("token snapshot removed");
+    return;
+  }
+  writeInfo(`auth.json : ${describe(authFile)}`);
+  writeInfo(`snapshot  : ${describe(snapshotFile)}`);
+  writeInfo(`path      : ${snapshotFile}`);
+  writeInfo("save keeps a local copy, restore puts it back after the app drops it");
+}
+
+function cmdHunt(rest) {
+  const lowered = rest.map((arg) => String(arg).toLowerCase());
+  const noProbe = lowered.includes("-noprobe") || lowered.includes("--noprobe");
+  let tries = 12;
+  let country = "";
+  for (let i = 0; i < rest.length; i += 1) {
+    if (lowered[i] === "-tries" && rest[i + 1]) tries = Math.max(1, Number(rest[i + 1]) || 12);
+    if (lowered[i].startsWith("-tries=")) tries = Math.max(1, Number(lowered[i].slice(7)) || 12);
+    if (lowered[i] === "-country" && rest[i + 1]) country = String(rest[i + 1]).toUpperCase();
+    if (lowered[i].startsWith("-country=")) country = lowered[i].slice(9).toUpperCase();
+  }
+  const cfg = getConfig();
+  const original = { proxy: cfg.proxy, ipMode: cfg.ipMode };
+  const before = traceVia(cfg.proxy);
+  let entries = rankedPool(cfg);
+  if (!entries.length) {
+    writeInfo("pool is empty, fetching the default proxy lists");
+    refreshPoolCache(cfg, null);
+    entries = rankedPool(cfg);
+  }
+  if (!entries.length) {
+    writeBad("no proxies available, add one with: proxy pool add <url>");
+    return;
+  }
+  writeStep("==> hunt" + (noProbe ? " (no probe)" : " (app probe per route, costs 1 message per open route)"));
+  let tried = 0;
+  for (const url of entries) {
+    if (tried >= tries) break;
+    tried += 1;
+    writeInfo(`testing: ${url}`);
+    const trace = traceVia(url);
+    if (!trace.ip) {
+      healthRecord(url, false, trace.ms, "timeout");
+      writeInfo("  no answer");
+      continue;
+    }
+    if (trace.ms > 3500) {
+      healthRecord(url, true, trace.ms, "slow");
+      writeInfo(`  too slow, ${trace.ms} ms`);
+      continue;
+    }
+    healthRecord(url, true, trace.ms, "");
+    if (before.ip && egressLib && egressLib.sameBlock(trace.ip, before.ip)) {
+      writeInfo(`  same egress block (${trace.ip}), skipping`);
+      continue;
+    }
+    if (country && trace.country && trace.country !== country) {
+      writeInfo(`  filtered out, ${trace.ip} ${trace.country}`);
+      continue;
+    }
+    cfg.proxy = url;
+    cfg.ipMode = "proxy";
+    saveConfig(cfg);
+    if (!applyProxy(cfg)) {
+      healthRecord(url, false, trace.ms, "upstream");
+      continue;
+    }
+    restartService();
+    if (noProbe) {
+      writeOk(`hunt: route taken on trust -> ${trace.ip}${trace.country ? " " + trace.country : ""}`);
+      return;
+    }
+    const live = runLiveLimitCheck(cfg);
+    if (live.ok) {
+      if (egressLib) {
+        try { egressLib.record({ ip: trace.ip, status: 200, country: trace.country }); } catch {}
+      }
+      writeOk(`hunt: open route -> ${trace.ip}${trace.country ? " " + trace.country : ""} (app answered)`);
+      return;
+    }
+    writeInfo(live.limited ? "  app still limited on this route" : "  app probe inconclusive on this route");
+    if (live.limited && egressLib) {
+      try { egressLib.record({ ip: trace.ip, status: 429, country: trace.country }); } catch {}
+    }
+  }
+  cfg.proxy = original.proxy;
+  cfg.ipMode = original.ipMode;
+  saveConfig(cfg);
+  applyProxy(cfg);
+  restartService();
+  writeBad(`hunt: no open route in ${tried} tries, previous route restored`);
+}
+
 function cmdHelp() {
   writeStep("opencode-unlimited <command>");
   writeStep("");
   writeInfo("install              deploy plugin, register PATH, write state");
   writeInfo("reset [path] [-Db]   rotate a project, clear stuck errors, verify");
   writeInfo("id [path] [-Db]      rotate the header id, or one project by folder");
-  writeInfo("test [-live]         direct probe (free) or a real app check (costs 1 message)");
+  writeInfo("test [-direct] [-live]  ledger check (free), direct api probe, or real app check (costs 1 message)");
   writeInfo("status               identity, plugin, network, bucket");
   writeInfo("usage [-live]        egress block and spent ledger today (no message spent); -live costs 1 message");
-  writeInfo("watch [-follow] [-auto] [-reset]  watch the log for a free-limit error; -auto rotates");
+  writeInfo("watch [-follow] [-auto] [-reset] [-install|-uninstall]  watch the log; -install registers a launchd/systemd user service");
+
   writeInfo("plugin [action]      shield plugin: install, off, verify, status");
   writeInfo("on | off             enable or disable the identity plugin");
   writeInfo("proxy set <url>      route opencode through socks5:// or http://");
+  writeInfo("proxy pool [add|fetch|refresh|clear]  manage the rotation pool");
+  writeInfo("proxy next|stats|test|healthreset  step the pool, rank it, probe it, reset health");
   writeInfo("proxy off            drop the upstream, direct egress");
   writeInfo("proxy status         show the current upstream");
   writeInfo("warp on|off|rotate   Cloudflare WARP path (optional)");
   writeInfo("run <args...>        run opencode, rotate on free-limit");
+  writeInfo("identity [action]    virtual device identity: show, rotate, restore");
+  writeInfo("block [ip]           egress blocks seen today / check one address");
+  writeInfo("sessions [path]      list sessions and ids for a folder");
+  writeInfo("model [spec] [path]  list models, or switch a folder to provider/model[#variant] (-Force)");
+  writeInfo("reid <id|path> [-Dry] fresh session ids, messages kept");
+  writeInfo("clear [path]         remove stored free-limit errors from history");
+  writeInfo("verify [-fix]        check sessions decode, no stuck state");
+  writeInfo("token [save|restore|drop]  snapshot auth.json locally");
+  writeInfo("hunt [-Country XX] [-Tries N] [-NoProbe]  rotate pool until the app probe is open");
+  writeInfo("version              tool and opencode versions");
   writeInfo("doctor               check node, service, plugin, identity");
   writeInfo("uninstall            remove plugin, slash commands, state");
 }
@@ -1602,6 +2429,36 @@ switch (command) {
     break;
   case "doctor":
     cmdDoctor();
+    break;
+  case "version":
+    cmdVersion();
+    break;
+  case "identity":
+    cmdIdentity(rest);
+    break;
+  case "block":
+    cmdBlock(rest);
+    break;
+  case "sessions":
+    cmdSessions(rest);
+    break;
+  case "model":
+    cmdModel(rest);
+    break;
+  case "reid":
+    cmdReid(rest);
+    break;
+  case "clear":
+    cmdClear(rest);
+    break;
+  case "verify":
+    cmdVerify(rest);
+    break;
+  case "token":
+    cmdToken(rest);
+    break;
+  case "hunt":
+    cmdHunt(rest);
     break;
   case "uninstall":
     cmdUninstall();

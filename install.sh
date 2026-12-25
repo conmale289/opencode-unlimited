@@ -27,8 +27,20 @@ for file in "$ENTRY" "$PLUGIN_SRC" "$BRIDGE_SRC"; do
 done
 ok "build artifacts present"
 
+# Copy a self-contained tree so the installed CLI keeps working
+# even if this repo checkout is moved or deleted afterwards.
+DEST_DIR="${OPENCODE_UNLIMITED_HOME:-$USER_HOME/.local/share/opencode-unlimited}"
+DST_BIN="$DEST_DIR/bin"
+mkdir -p "$DST_BIN" "$DEST_DIR/lib" "$DEST_DIR/plugins"
+cp -f "$ENTRY" "$DST_BIN/opencode-unlimited"
+cp -f "$SCRIPT_DIR"/lib/*.js "$DEST_DIR/lib/"
+cp -f "$SCRIPT_DIR"/plugins/*.js "$DEST_DIR/plugins/"
+[ -f "$SCRIPT_DIR/VERSION" ] && cp -f "$SCRIPT_DIR/VERSION" "$DEST_DIR/VERSION" || true
+[ -f "$SCRIPT_DIR/LICENSE" ] && cp -f "$SCRIPT_DIR/LICENSE" "$DEST_DIR/LICENSE" || true
+ok "copied to $DEST_DIR"
+
 # Make CLI executable
-chmod +x "$ENTRY"
+chmod +x "$DST_BIN/opencode-unlimited"
 ok "cli executable set"
 
 # Check node
@@ -54,8 +66,8 @@ done
 
 if [ "$NO_PATH" -eq 0 ]; then
   case ":$PATH:" in
-    *":$BIN_DIR:"*)
-      info "already on PATH: $BIN_DIR"
+    *":$DST_BIN:"*)
+      info "already on PATH: $DST_BIN"
       ;;
     *)
       # Detect shell profile
@@ -71,8 +83,8 @@ if [ "$NO_PATH" -eq 0 ]; then
       fi
 
       if [ -n "$PROFILE" ]; then
-        if ! grep -q "$BIN_DIR" "$PROFILE" 2>/dev/null; then
-          printf '\n# OpenCode-Unlimited\nexport PATH="%s:$PATH"\n' "$BIN_DIR" >> "$PROFILE"
+        if ! grep -q "$DST_BIN" "$PROFILE" 2>/dev/null; then
+          printf '\n# OpenCode-Unlimited\nexport PATH="%s:$PATH"\n' "$DST_BIN" >> "$PROFILE"
           ok "added to PATH in $PROFILE: $BIN_DIR"
           info "open a new terminal or run 'source $PROFILE' to pick it up"
         else
@@ -80,16 +92,15 @@ if [ "$NO_PATH" -eq 0 ]; then
         fi
       fi
 
-      # Also symlink to ~/.local/bin if directory exists
-      if [ -d "$USER_HOME/.local/bin" ]; then
-        ln -sf "$ENTRY" "$USER_HOME/.local/bin/opencode-unlimited" 2>/dev/null && ok "symlinked to $USER_HOME/.local/bin/opencode-unlimited" || true
-      fi
+      # Also symlink to ~/.local/bin
+      mkdir -p "$USER_HOME/.local/bin"
+      ln -sf "$DST_BIN/opencode-unlimited" "$USER_HOME/.local/bin/opencode-unlimited" 2>/dev/null && ok "symlinked to $USER_HOME/.local/bin/opencode-unlimited" || true
       ;;
   esac
 fi
 
-# Run setup through CLI
-"$ENTRY" install
+# Run setup through the installed CLI copy
+"$DST_BIN/opencode-unlimited" install
 
 printf "\n  \033[36mnext:\033[0m\n"
 info "opencode-unlimited status     identity, plugin, network, bucket"

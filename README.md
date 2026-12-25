@@ -27,7 +27,7 @@ cd opencode-unlimited
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Open a new terminal afterwards so `opencode-unlimited` is on PATH. No admin rights needed, nothing is written to the registry.
+Open a new terminal afterwards so `opencode-unlimited` is on PATH. No admin rights needed, nothing is written to the registry. On macOS/Linux the installer copies a self-contained tree to `~/.local/share/opencode-unlimited` (override with `OPENCODE_UNLIMITED_HOME`) and symlinks it into `~/.local/bin`, so deleting this repo afterwards does not break the command.
 
 ## Quick start
 
@@ -68,7 +68,7 @@ opencode-unlimited reset "C:\Users\you\projects\my-app"
 
 4. **Open OpenCode again.** The banner is gone and you are on the new block.
 
-Before every write to `opencode.db`, the tool saves a snapshot next to the database (`opencode.db.before-<action>-<timestamp>.bak`). To restore: close OpenCode and copy the `.bak` file back over it.
+Before every write to `opencode.db`, the tool saves a snapshot next to the database (`opencode.db.before-<action>-<timestamp>.bak`), keeping the newest 5 per database (override with `OPENCODE_UNLIMITED_BACKUP_KEEP`, `0` disables pruning). To restore: close OpenCode and copy the `.bak` file back over it.
 
 ## How the quota actually works
 
@@ -99,7 +99,7 @@ opencode-unlimited watch -follow -auto   # rotate the moment a limit lands in th
 opencode-unlimited watch -reset          # rescan the recent backlog (POSIX; Windows: -all)
 ```
 
-On Windows, `opencode-unlimited on` starts exactly this watcher in the background and adds the logon task, so you do not have to keep a terminal open. On macOS/Linux, `watch -follow` stays in the foreground — run it in a terminal, `tmux`, or `nohup`.
+On Windows, `opencode-unlimited on` starts exactly this watcher in the background and adds the logon task, so you do not have to keep a terminal open. On macOS/Linux, `watch -install` registers a launchd (macOS) or systemd user (Linux) service that runs `watch -follow -auto`; `watch -uninstall` removes it.
 
 ## Commands
 
@@ -111,7 +111,7 @@ On Windows, `opencode-unlimited on` starts exactly this watcher in the backgroun
 | `opencode-unlimited usage` | Current block state + reset countdown; `-live` sends 1 real message through the app |
 | `opencode-unlimited watch [-follow] [-auto]` | Read/tail the log for a limit line; `-auto` rotates |
 | `opencode-unlimited reset [path]` | Rotate identity, clear stored limit errors, re-ID the folder's sessions, next proxy |
-| `opencode-unlimited test` | Probe the current block (no app message spent); `test -live` measures the app itself |
+| `opencode-unlimited test [-direct] [-live]` | Ledger check (no message spent); `-direct` probes the direct API; `-live` measures the app itself |
 | `opencode-unlimited id` | Rotate the project ID (pass a folder to target a project) |
 | `opencode-unlimited on` / `off` | Enable/disable the shield plugin (Windows: also watcher + autostart) |
 | `opencode-unlimited plugin install\|off\|verify\|status` | Install/remove/check the plugin in the OpenCode config |
@@ -119,30 +119,29 @@ On Windows, `opencode-unlimited on` starts exactly this watcher in the backgroun
 | `opencode-unlimited proxy off` | Drop the proxy, go direct |
 | `opencode-unlimited warp on\|off\|rotate` | Cloudflare WARP path (optional) |
 | `opencode-unlimited run <args...>` | Run OpenCode, recording free-limit hits |
+| `opencode-unlimited identity [rotate\|restore]` | Show/rotate the virtual device identity; `restore` deletes the virtual state |
+| `opencode-unlimited block [ip]` | Egress blocks seen today / check one address |
+| `opencode-unlimited hunt [-Country XX] [-Tries N] [-NoProbe]` | Rotate pool proxies until the app probe says the route is open |
+| `opencode-unlimited token [save\|restore\|drop]` | Snapshot `auth.json` locally and put it back later |
+| `opencode-unlimited sessions [path]` | List a folder's sessions and their IDs |
+| `opencode-unlimited model [spec] [path]` | List models, or switch a folder to `provider/model[#variant]` (`-Force` to skip credential checks) |
+| `opencode-unlimited reid <id\|path> [-Dry]` | Give sessions fresh IDs, keeping every message |
+| `opencode-unlimited clear [path]` | Remove stored free-limit errors from that folder's history |
+| `opencode-unlimited verify [-fix]` | Check sessions decode, no stuck state |
+| `opencode-unlimited version` | Tool version (from `VERSION`) + detected OpenCode version |
+| `opencode-unlimited proxy pool [add\|fetch\|refresh\|clear]` | Manage the rotation pool |
+| `opencode-unlimited proxy next\|stats\|test\|healthreset` | Step the pool, rank it, probe it, reset proxy health |
 | `opencode-unlimited doctor` | Check node, service, plugin, identity |
 | `opencode-unlimited install` / `uninstall` | Install / remove plugin, slash commands, and local state |
 
-### Windows only (PowerShell)
+### Remaining Windows differences
+
+The command surface is now the same on both CLIs. What is still Windows-specific:
 
 | Command | What it does |
 |---|---|
 | `opencode-unlimited on -KeepId -NoProbe` | Full automatic mode, but keep identity and skip the probe message |
-| `opencode-unlimited identity [rotate\|restore]` | Show/rotate the virtual device identity; `restore` deletes the virtual state |
-| `opencode-unlimited block [check]` | Egress blocks seen today and which ones are spent |
-| `opencode-unlimited hunt [-Country XX] [-Prefix a.b.c.] [-NoProbe]` | Rotate proxies until a probe says the route is open |
-| `opencode-unlimited token [save\|restore]` | Save a local copy of `auth.json` for one-click restore |
-| `opencode-unlimited sessions [path]` | List a folder's sessions and their IDs |
-| `opencode-unlimited model [spec]` | List/switch a folder to `provider/model[#variant]` |
-| `opencode-unlimited reid <id\|path> [-Dry]` | Give sessions fresh IDs, keeping every message |
-| `opencode-unlimited clear [path]` | Remove stored free-limit errors from history |
-| `opencode-unlimited verify [-fix]` | Check sessions decode, no stuck state |
-| `opencode-unlimited version` | Tool version + detected OpenCode version |
-| `opencode-unlimited proxy pool add <url>` | Add a proxy to the pool `reset` cycles through |
-| `opencode-unlimited proxy pool fetch [url]` | Pull free-proxy lists into the pool |
-| `opencode-unlimited proxy pool refresh\|clear` | Reload the default lists / empty the pool |
-| `opencode-unlimited proxy next` | Jump to the next working pool proxy now |
-| `opencode-unlimited proxy stats` | Rank proxies by health, latency, quarantine |
-| `opencode-unlimited proxy test [-Top 20]` | Probe the pool and park the dead ones |
+| `opencode-unlimited on` (background watcher) | On Windows `on` also starts the logon watcher task; on POSIX use `watch -install` for a launchd/systemd user service |
 
 ### Slash commands in OpenCode
 
@@ -155,7 +154,7 @@ opencode-unlimited:usage
 opencode-unlimited:watch -follow -auto
 ```
 
-## Proxy pool (Windows)
+## Proxy pool
 
 Changing IP manually still works fine. If you already have a few proxies and want `reset` to cycle through them:
 

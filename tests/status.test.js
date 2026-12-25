@@ -28,6 +28,22 @@ test("status reports the egress ledger and never the direct api", () => {
   assert.ok(!out.includes("direct api"), out);
 });
 
+test("test defaults to the ledger and only probes the direct api on -direct", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "oc-unlimited-test-"));
+  const env = {
+    ...process.env,
+    HOME: tmp,
+    USERPROFILE: tmp,
+    XDG_CONFIG_HOME: path.join(tmp, "config"),
+    XDG_DATA_HOME: path.join(tmp, "data"),
+    PATH: "",
+  };
+  const bin = path.join(__dirname, "..", "bin", "opencode-unlimited");
+  const out = execFileSync(process.execPath, [bin, "test"], { encoding: "utf8", env, timeout: 30000 });
+  assert.match(out, /free tier check \(ledger, no message spent\)/);
+  assert.ok(!out.includes("RAW"), out);
+});
+
 test("usage does not probe or record from the direct api", () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "oc-unlimited-usage-"));
   const env = {

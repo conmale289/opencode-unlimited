@@ -3,9 +3,8 @@ import { readFileSync, statSync, writeFileSync, mkdirSync, existsSync } from "no
 import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 
-const CONFIG_DIR = process.env.XDG_CONFIG_HOME
-  ? join(process.env.XDG_CONFIG_HOME, "opencode")
-  : join(homedir(), ".config", "opencode")
+const CONFIG_DIR = process.env.OPENCODE_CONFIG_HOME || process.env.OPENCODE_CONFIG_DIR
+  || (process.env.XDG_CONFIG_HOME ? join(process.env.XDG_CONFIG_HOME, "opencode") : join(homedir(), ".config", "opencode"))
 
 const IDENTITY_FILE = process.env.OPENCODE_UNLIMITED_IDENTITY || join(CONFIG_DIR, "identity.json")
 const STATE_FILE = process.env.OPENCODE_UNLIMITED_STATE || join(CONFIG_DIR, "unlimited.json")
@@ -119,6 +118,8 @@ export default {
     } catch {
       void 0
     }
+
+    loadState()
 
     const marker = {
       plugin: "unlimited-shield",

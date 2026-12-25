@@ -47,7 +47,7 @@ $script:DefaultProxySources = @(
     "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/http/data.txt",
     "https://raw.githubusercontent.com/clarketm/proxy-list/master/proxy-list-raw.txt"
 )
-$script:ToolVersion = "1.0.2"
+$script:ToolVersion = "1.0.3"
 $script:InfoCache = $null
 
 $script:ScriptDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Definition }
@@ -55,6 +55,11 @@ $script:Root = Split-Path -Parent $script:ScriptDir
 if (-not (Test-Path (Join-Path $script:Root "lib\proxy-bridge.js"))) { $script:Root = $script:ScriptDir }
 $script:BridgeJs = Join-Path $script:Root "lib\proxy-bridge.js"
 $script:BundledPlugin = Join-Path $script:Root "plugins\unlimited-shield.js"
+$script:VersionFile = Join-Path $script:Root "VERSION"
+if (Test-Path $script:VersionFile) {
+    $script:ToolVersion = (Get-Content $script:VersionFile -Raw).Trim()
+    if (-not $script:ToolVersion) { $script:ToolVersion = "1.0.3" }
+}
 
 function Write-Step([string]$Text) { Write-Host $Text }
 function Write-Ok([string]$Text) { Write-Host "  [+] $Text" -ForegroundColor Green }
