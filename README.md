@@ -1,14 +1,14 @@
 # OpenCode-Unlimited
 
-> **Lưu ý về upstream:** Repo gốc [Tazmyan/OpenCode-Unlimited](https://github.com/Tazmyan/OpenCode-Unlimited) đã ngừng bảo trì và khuyên chuyển sang [LarpCode](https://larpcode.com). Fork này (`conmale289`) tiếp tục phát triển với các bổ sung cho macOS/Linux: lệnh `watch`/`usage` trên POSIX, snapshot DB trước khi ghi, và bộ test fixture.
+**English** | [Tiếng Việt](README.vi.md)
 
-Công cụ dòng lệnh giúp xử lý giới hạn nhắn tin miễn phí hằng ngày của OpenCode: xem trạng thái quota hôm nay, phát hiện đúng khoảnh khắc bị chặn trong log, dọn banner/lỗi limit cũ, và chuyển sang đường mạng (egress) mới khi cần. Chạy được trên Windows 10/11, macOS và Linux.
+A command-line tool for dealing with OpenCode's daily free-message limit: shows today's quota state, catches the exact moment a limit lands in the log, clears the stale limit banner, and moves you onto a fresh network exit when needed. Runs on Windows 10/11, macOS, and Linux.
 
-> ⚠️ **Cảnh báo:** Hành vi né quota có thể vi phạm điều khoản của nhà cung cấp. Rủi ro khóa IP/tài khoản thuộc về người dùng. Công cụ này không mở thêm quyền truy cập nào — giới hạn vẫn do máy chủ OpenCode thực thi.
+> ⚠️ **Warning:** Circumventing quotas may violate the provider's terms of service. The risk of IP/account restrictions is yours. This tool grants no extra access — the limit is still enforced by OpenCode's servers.
 
-## Cài đặt
+## Install
 
-**Yêu cầu:** OpenCode đã cài; Node.js ≥ 22.5 (cho các tính năng SQLite/proxy bridge — nhiều lệnh vẫn chạy thiếu nó, chỉ mất phần rotation DB).
+**Requirements:** OpenCode already installed; Node.js ≥ 22.5 (for the SQLite/proxy-bridge features — many commands still work without it, you only lose DB rotation).
 
 ```bash
 git clone https://github.com/conmale289/opencode-unlimited.git
@@ -27,126 +27,126 @@ cd opencode-unlimited
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
-Mở terminal mới sau khi cài để `opencode-unlimited` vào PATH. Không cần quyền admin, không đụng vào registry.
+Open a new terminal afterwards so `opencode-unlimited` is on PATH. No admin rights needed, nothing is written to the registry.
 
-## Bắt đầu nhanh
+## Quick start
 
-**Windows — chế độ tự động:**
+**Windows — full automatic mode:**
 
 ```powershell
 opencode-unlimited on
 ```
 
-Lệnh này bật identity ảo, route đã kiểm chứng, plugin, watcher chạy nền và autostart theo logon. Chạy tiếp các lệnh ở dưới khi cần.
+This enables the virtual identity, a verified route, the plugin, a background watcher, and logon autostart. Run the commands below as needed.
 
 **macOS / Linux:**
 
 ```bash
-opencode-unlimited on     # bật plugin shield
-opencode-unlimited watch -follow -auto   # để trong terminal/tmux: tự xoay khi dính limit
+opencode-unlimited on     # enable the shield plugin
+opencode-unlimited watch -follow -auto   # leave in a terminal/tmux: rotates when a limit lands
 ```
 
-**Thủ công:**
+**Manual:**
 
 ```powershell
-opencode-unlimited usage                              # hôm nay còn bao nhiêu, reset lúc nào (UTC)
-# đổi đường mạng: VPN / hotspot / nối lại router / proxy pool
+opencode-unlimited usage                              # what's left today, when it resets (UTC)
+# change the network path: VPN / hotspot / reconnect your router / proxy pool
 opencode-unlimited reset "C:\Users\you\projects\my-app"
 ```
 
-## Hết quota? Làm theo các bước
+## Hit the message limit? Do this
 
-1. **Đóng OpenCode** (app desktop, TUI và cả `opencode serve` nếu đang chạy) — bản đang mở giữ kết nối cũ.
-2. **Đổi địa chỉ IP thoát sang khối khác** (xem mục dưới) nếu khối hiện tại đã bị ghi là `SPENT`. Kiểm tra bằng `opencode-unlimited usage`.
-3. **Chạy reset** với đường dẫn project:
+1. **Close OpenCode** (the desktop app, the TUI, and `opencode serve` if running) — anything still open keeps the old connection warm.
+2. **Move your egress IP to a different block** (see below) if the current block is recorded as `SPENT`. Check with `opencode-unlimited usage`.
+3. **Run reset** with the project path:
 
    ```bash
    opencode-unlimited reset "/path/to/project"
    ```
 
-   Lệnh này xoay identity cục bộ, gỡ các lỗi limit đã lưu, re-ID session trong thư mục đó (không đụng nội dung tin nhắn), chuyển sang proxy tiếp theo trong pool nếu có, và in IP trước/sau để đối chiếu.
+   This rotates the local identity, removes stored limit errors, re-IDs the sessions in that folder without touching message content, moves to the next proxy in the pool if you have one, and prints the egress IP before and after so you can see whether it really moved.
 
-4. **Mở lại OpenCode.** Banner biến mất, bạn ở trên khối mới.
+4. **Open OpenCode again.** The banner is gone and you are on the new block.
 
-Trước mọi lần ghi vào `opencode.db`, công cụ tự lưu một snapshot tại `opencode.db.before-<hành-động>-<timestamp>.bak` ngay cạnh DB. Cần khôi phục: đóng OpenCode rồi chép file `.bak` đè lại.
+Before every write to `opencode.db`, the tool saves a snapshot next to the database (`opencode.db.before-<action>-<timestamp>.bak`). To restore: close OpenCode and copy the `.bak` file back over it.
 
-## Quota thật sự hoạt động thế nào
+## How the quota actually works
 
-Ngân sách free được tính **theo khối IP thoát, theo ngày UTC**:
+The free budget is counted **per egress IP block, per UTC day**:
 
-| Loại địa chỉ | Khối tính quota | Reset lúc |
+| Address type | Quota block | Resets at |
 |---|---|---|
-| IPv4 | một địa chỉ — `/32` | 00:00 UTC |
-| IPv6 | một tiền tố — `/64` | 00:00 UTC |
+| IPv4 | one address — `/32` | 00:00 UTC |
+| IPv6 | one prefix — `/64` | 00:00 UTC |
 
-Giới hạn **không** tính theo project, session, model, thiết bị hay machine ID. Xoay `x-opencode-project` hay session ID một mình không làm đầy lại quota; câu chuyện là địa chỉ bạn đi ra từ đâu. `Retry-After` luôn rơi vào nửa đêm UTC kế tiếp.
+The limit is **not** per project, session, model, device, or machine ID. Rotating `x-opencode-project` or the session ID alone refills nothing — the refusal is about the address you leave from. `Retry-After` always lands on the next UTC midnight.
 
-Hai đòn bẩy thật sự:
+The two real levers:
 
-1. **Đi ra từ một khối địa chỉ khác** — VPN, hotspot, nối lại router, hoặc `proxy pool`.
-2. **Chuyển session sang provider không qua gateway này** — lệnh `model` (Windows).
+1. **Leave from a different address block** — VPN, hotspot, reconnecting your router, or a `proxy pool`.
+2. **Switch the session to a provider that does not go through this gateway** — the `model` command (Windows).
 
-Thêm một điểm hay gây hiểu nhầm: API trực tiếp (`opencode.ai inference`) có quota riêng, khác với quota trong app. Một probe trực tiếp trả `429 RAW` **không** chứng minh app đã hết quota, và ngược lại. Chỉ `usage -live` / `test -live` (gửi một tin nhắn thật qua app) mới đo đúng quota của app.
+One more thing that causes confusion: the direct API (`opencode.ai` inference) has its own quota bucket, separate from the in-app quota. A direct probe returning `429 RAW` proves nothing about the app, and vice versa. Only `usage -live` / `test -live` (sending one real message through the app) measures the app quota.
 
-### Theo dõi tự động bằng `watch`
+### Watching automatically with `watch`
 
-`watch` đọc log của chính OpenCode nên không tốn tin nhắn. Nó chỉ coi một dòng là limit thật khi dòng bắt đầu bằng `level=ERROR` — log cũng ghi lại lệnh người dùng gõ, khớp chữ thuần sẽ bắn nhầm vào bất cứ lệnh nào nhắc tới cụm từ đó.
+`watch` reads OpenCode's own log, so it costs zero messages. It only treats a line as a real limit when the line starts with `level=ERROR` — the log also records command text, and a naive text match would fire on any command that mentions the phrase.
 
 ```bash
-opencode-unlimited watch                 # đọc log một lần, không tốn tin nhắn
-opencode-unlimited watch -follow         # theo dõi tiếp
-opencode-unlimited watch -follow -auto   # tự xoay ngay khi limit rơi vào log
-opencode-unlimited watch -reset          # quét lại phần log gần đây (POSIX; Windows: -all)
+opencode-unlimited watch                 # read the log once, spend nothing
+opencode-unlimited watch -follow         # keep tailing it
+opencode-unlimited watch -follow -auto   # rotate the moment a limit lands in the log
+opencode-unlimited watch -reset          # rescan the recent backlog (POSIX; Windows: -all)
 ```
 
-Trên Windows, `opencode-unlimited on` khởi động đúng watcher này chạy nền kèm logon task. Trên macOS/Linux, `watch -follow` chạy foreground — để trong terminal, `tmux` hoặc `nohup`.
+On Windows, `opencode-unlimited on` starts exactly this watcher in the background and adds the logon task, so you do not have to keep a terminal open. On macOS/Linux, `watch -follow` stays in the foreground — run it in a terminal, `tmux`, or `nohup`.
 
-## Lệnh
+## Commands
 
-### Lệnh dùng được trên mọi nền tảng
+### Available on every platform
 
-| Lệnh | Tác dụng |
+| Command | What it does |
 |---|---|
-| `opencode-unlimited status` | identity, plugin, mạng và ledger khối IP hôm nay |
-| `opencode-unlimited usage` | Trạng thái khối hiện tại + đồng hồ reset; `-live` gửi 1 tin nhắn thật qua app |
-| `opencode-unlimited watch [-follow] [-auto]` | Đọc/theo dõi log tìm dòng limit; `-auto` tự xoay |
-| `opencode-unlimited reset [path]` | Xoay identity, gỡ lỗi limit cũ, re-ID session của thư mục, đổi proxy kế tiếp |
-| `opencode-unlimited test` | Probe khối hiện tại (không tốn tin nhắn qua app); `test -live` đo app thật |
-| `opencode-unlimited id` | Xoay project ID (truyền thư mục để chọn project) |
-| `opencode-unlimited on` / `off` | Bật/tắt plugin shield (Windows: thêm watcher + autostart) |
-| `opencode-unlimited plugin install\|off\|verify\|status` | Cài/gỡ/kiểm tra plugin trong config OpenCode |
-| `opencode-unlimited proxy set <url>` | Route OpenCode qua `socks5://…` hoặc `http://…` |
-| `opencode-unlimited proxy off` | Bỏ proxy, đi thẳng |
-| `opencode-unlimited warp on\|off\|rotate` | Đường Cloudflare WARP (tuỳ chọn) |
-| `opencode-unlimited run <args...>` | Chạy OpenCode, ghi nhận khi dính free-limit |
-| `opencode-unlimited doctor` | Kiểm tra node, service, plugin, identity |
-| `opencode-unlimited install` / `uninstall` | Cài đặt / gỡ plugin, slash command và state cục bộ |
+| `opencode-unlimited status` | identity, plugin, network, and today's egress-block ledger |
+| `opencode-unlimited usage` | Current block state + reset countdown; `-live` sends 1 real message through the app |
+| `opencode-unlimited watch [-follow] [-auto]` | Read/tail the log for a limit line; `-auto` rotates |
+| `opencode-unlimited reset [path]` | Rotate identity, clear stored limit errors, re-ID the folder's sessions, next proxy |
+| `opencode-unlimited test` | Probe the current block (no app message spent); `test -live` measures the app itself |
+| `opencode-unlimited id` | Rotate the project ID (pass a folder to target a project) |
+| `opencode-unlimited on` / `off` | Enable/disable the shield plugin (Windows: also watcher + autostart) |
+| `opencode-unlimited plugin install\|off\|verify\|status` | Install/remove/check the plugin in the OpenCode config |
+| `opencode-unlimited proxy set <url>` | Route OpenCode through `socks5://…` or `http://…` |
+| `opencode-unlimited proxy off` | Drop the proxy, go direct |
+| `opencode-unlimited warp on\|off\|rotate` | Cloudflare WARP path (optional) |
+| `opencode-unlimited run <args...>` | Run OpenCode, recording free-limit hits |
+| `opencode-unlimited doctor` | Check node, service, plugin, identity |
+| `opencode-unlimited install` / `uninstall` | Install / remove plugin, slash commands, and local state |
 
-### Chỉ Windows (PowerShell)
+### Windows only (PowerShell)
 
-| Lệnh | Tác dụng |
+| Command | What it does |
 |---|---|
-| `opencode-unlimited on -KeepId -NoProbe` | Tự động toàn phần nhưng giữ identity, bỏ qua probe |
-| `opencode-unlimited identity [rotate\|restore]` | Xem/xoay identity thiết bị ảo; `restore` xoá state ảo |
-| `opencode-unlimited block [check]` | Các khối IP đã thấy hôm nay và khối nào đã cháy |
-| `opencode-unlimited hunt [-Country XX] [-Prefix a.b.c.] [-NoProbe]` | Xoay proxy tới khi probe báo route thông |
-| `opencode-unlimited token [save\|restore]` | Lưu bản sao cục bộ của `auth.json` |
-| `opencode-unlimited sessions [path]` | Liệt kê session và ID của một thư mục |
-| `opencode-unlimited model [spec]` | Liệt kê/chuyển folder sang `provider/model[#variant]` |
-| `opencode-unlimited reid <id\|path> [-Dry]` | Cấp session ID mới, giữ nguyên mọi tin nhắn |
-| `opencode-unlimited clear [path]` | Gỡ lỗi free-limit đã lưu trong lịch sử |
-| `opencode-unlimited verify [-fix]` | Kiểm tra session decode được, không state treo |
-| `opencode-unlimited version` | Version của tool + version OpenCode phát hiện được |
-| `opencode-unlimited proxy pool add <url>` | Thêm proxy vào pool để `reset` xoay vòng |
-| `opencode-unlimited proxy pool fetch [url]` | Kéo danh sách proxy miễn phí vào pool |
-| `opencode-unlimited proxy pool refresh\|clear` | Tải lại danh sách / làm trống pool |
-| `opencode-unlimited proxy next` | Nhảy ngay sang proxy kế tiếp trong pool |
-| `opencode-unlimited proxy stats` | Xếp hạng proxy theo sức khoẻ, độ trễ, quarantine |
-| `opencode-unlimited proxy test [-Top 20]` | Probe pool và cách ly proxy chết |
+| `opencode-unlimited on -KeepId -NoProbe` | Full automatic mode, but keep identity and skip the probe message |
+| `opencode-unlimited identity [rotate\|restore]` | Show/rotate the virtual device identity; `restore` deletes the virtual state |
+| `opencode-unlimited block [check]` | Egress blocks seen today and which ones are spent |
+| `opencode-unlimited hunt [-Country XX] [-Prefix a.b.c.] [-NoProbe]` | Rotate proxies until a probe says the route is open |
+| `opencode-unlimited token [save\|restore]` | Save a local copy of `auth.json` for one-click restore |
+| `opencode-unlimited sessions [path]` | List a folder's sessions and their IDs |
+| `opencode-unlimited model [spec]` | List/switch a folder to `provider/model[#variant]` |
+| `opencode-unlimited reid <id\|path> [-Dry]` | Give sessions fresh IDs, keeping every message |
+| `opencode-unlimited clear [path]` | Remove stored free-limit errors from history |
+| `opencode-unlimited verify [-fix]` | Check sessions decode, no stuck state |
+| `opencode-unlimited version` | Tool version + detected OpenCode version |
+| `opencode-unlimited proxy pool add <url>` | Add a proxy to the pool `reset` cycles through |
+| `opencode-unlimited proxy pool fetch [url]` | Pull free-proxy lists into the pool |
+| `opencode-unlimited proxy pool refresh\|clear` | Reload the default lists / empty the pool |
+| `opencode-unlimited proxy next` | Jump to the next working pool proxy now |
+| `opencode-unlimited proxy stats` | Rank proxies by health, latency, quarantine |
+| `opencode-unlimited proxy test [-Top 20]` | Probe the pool and park the dead ones |
 
-### Slash command trong OpenCode
+### Slash commands in OpenCode
 
-Sau khi cài, gõ trong khung chat của OpenCode (Windows có đủ bộ; POSIX có `status`, `test`, `usage`, `watch`, `reset`, `id`):
+After installing, type in the OpenCode chat box (Windows installs the full set; POSIX installs `status`, `test`, `usage`, `watch`, `reset`, `id`):
 
 ```
 opencode-unlimited
@@ -157,54 +157,54 @@ opencode-unlimited:watch -follow -auto
 
 ## Proxy pool (Windows)
 
-Đổi IP thủ công vẫn dùng tốt. Nếu có sẵn vài proxy và muốn `reset` tự đi vòng qua chúng:
+Changing IP manually still works fine. If you already have a few proxies and want `reset` to cycle through them:
 
 ```powershell
 opencode-unlimited proxy pool add socks5://127.0.0.1:1080
 opencode-unlimited proxy pool add http://user:pass@10.0.0.1:3128
-opencode-unlimited proxy pool refresh   # kéo danh sách proxy miễn phí từ các nguồn mặc định
-opencode-unlimited proxy stats          # bảng sức khoẻ: ok / chậm / lỗi / đang cách ly
+opencode-unlimited proxy pool refresh   # pull free-proxy lists from the default sources
+opencode-unlimited proxy stats          # health table: ok / slow / failed / quarantined
 ```
 
-Mỗi proxy có hồ sơ sức khoẻ riêng: độ trễ, số lần lỗi liên tiếp và thời gian cách ly tăng dần (5 phút → tối đa 6 giờ) sau mỗi lần lỗi. Proxy chết tự rơi xuống cuối hàng; `proxy test` probe lại toàn pool khi cần.
+Each proxy carries its own health record: latency, consecutive failures, and a growing quarantine (5 minutes, doubling up to 6 hours) after each failure. Dead proxies sink to the bottom on their own; `proxy test` re-probes the whole pool when you want that.
 
-Bridge cục bộ nghe ở `127.0.0.1:8899` và không có xác thực — chỉ dùng trong máy của bạn, đừng đổi `--listen` ra ngoài loopback. Lưu ý riêng tư: với proxy HTTP thường (không phải CONNECT/TLS), proxy thấy toàn bộ header kể cả `Authorization`. Traffic tới gateway đi qua CONNECT nên nội dung TLS được bảo vệ đầu-cuối, nhưng metadata (đích đến, thời lượng, dung lượng) vẫn lộ.
+The local bridge listens on `127.0.0.1:8899` with no authentication — keep it on your own machine, do not repoint `--listen` off loopback. Privacy note: with a plain HTTP proxy (not CONNECT/TLS), the proxy sees full headers including `Authorization`. Traffic to the gateway goes through CONNECT, so TLS payloads stay end-to-end protected, but metadata (destination, timing, volume) is still visible.
 
-## `reset` xoay những gì — và không đụng vào đâu
+## What `reset` rotates — and what it never touches
 
-1. **Device ID ảo** — lưu trong `~/.config/opencode/unlimited-identity.json`. Không bao giờ ghi `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`; `identity restore` chỉ xoá file state ảo, machine GUID thật của bạn nguyên vẹn.
-2. **Lỗi limit đã lưu** — gỡ các dòng `provider.free-limit` mà prompt thất bại để lại trong lịch sử và đặt outcome của session về `succeeded`. Không xoá dòng tin nhắn nào.
-3. **Session ID** — một transaction cho mỗi session: mọi dòng message/part được trỏ lại, bộ đếm sự kiện đi cùng ID mới để app tiếp tục đánh số phía trên các tin nhắn đã giữ, đếm dòng trước/sau để đối chiếu, rollback khi lệch.
-4. **Đường egress** — proxy kế tiếp trong pool nếu có. Với `-Hunt`, nó xoay tiếp tới khi một probe trả lời thay vì tin proxy kế tiếp mù quáng.
-5. **Khối egress** — đo địa chỉ đang đi ra, ghi vào ledger cục bộ kèm quốc gia, và so sánh theo khối `/32`/`/64` chứ không so chuỗi: hai IPv6 cùng `/64` là cùng một bucket.
-6. **Verify** — `verify -fix` sửa cờ idle không hợp lệ, thư mục project trùng lặp.
+1. **Virtual device ID** — stored in `~/.config/opencode/unlimited-identity.json`. It never writes `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid`; `identity restore` only deletes the virtual state file, your real machine GUID stays intact.
+2. **Stored limit errors** — removes the `provider.free-limit` rows a failed prompt left in your history and flips the session outcome back to succeeded. No message rows are deleted.
+3. **Session IDs** — one transaction per session: every message/part row is repointed, the event counter moves with the new ID so the app keeps numbering above the messages it kept, row counts are compared before/after, and mismatch rolls back.
+4. **Egress path** — the next proxy in the pool if you have one. With `-Hunt`, it keeps rotating until a probe answers instead of trusting the next proxy blindly.
+5. **Egress block** — measures the address you are leaving from, records it in the local ledger with its country, and compares by `/32`/`/64` block rather than string: two IPv6 addresses in the same `/64` are the same bucket.
+6. **Verify** — `verify -fix` repairs invalid idle flags and duplicate project folders.
 
-Khởi động lại background service không đụng vào session. `clear` không bao giờ xoá session hay tin nhắn. Re-ID không phải "nạp thêm quota" — nó cho session một danh tính sạch mới và giữ nguyên nội dung.
+Restarting the background service does not touch sessions. `clear` never deletes sessions or messages. Re-IDing is not "refilling quota" — it gives a session a clean new identity while keeping its content.
 
-## Xử lý sự cố
+## Troubleshooting
 
-**`usage` bảo khối đã cháy nhưng prompt vẫn chạy.**
-Ngân sách còn lại không tuyến tính. Session dài phát lại toàn bộ lịch sử, nên một chat nặng có thể đốt hàng chục call cho một lượt nhìn thấy, trong khi session mới vẫn qua được.
+**`usage` says the block is spent but a prompt still goes through.**
+Remaining budget is not linear. A long session replays its whole history, so one heavy chat can burn dozens of calls per visible turn, while a fresh session may still get through.
 
-**Banner vẫn còn sau `clear`.**
-Khởi động lại app để session nạp lại từ đĩa.
+**The banner is still there after `clear`.**
+Restart the app so sessions reload from disk.
 
-**`reset` báo `same egress block`.**
-VPN/hotspot/router vừa cấp địa chỉ trong cùng một khối — với IPv6 là cùng `/64`. Cùng khối, cùng bucket. Đổi kết nối rồi chạy lại, hoặc đợi 00:00 UTC.
+**`reset` says `same egress block`.**
+Your VPN/hotspot/router handed out an address in the same block — for IPv6, the same `/64`. Same block, same bucket. Change connection and run it again, or wait for 00:00 UTC.
 
-**`watch` không tìm thấy gì.**
-Lần chạy đầu nó bắt đầu từ cuối log, chỉ thấy những gì xảy ra tiếp theo. Truyền `-reset` (POSIX) / `-all` (Windows) để quét lại backlog gần đây, và chắc chắn OpenCode đã viết log ít nhất một lần.
+**`watch` finds nothing.**
+It starts at the end of the log on the first run, so it only sees what happens next. Pass `-reset` (POSIX) / `-all` (Windows) to rescan the recent backlog, and make sure OpenCode has written a log at least once.
 
-**`watch -auto` đã xoay nhưng prompt vẫn lỗi.**
-Watcher đã đổi route và kiểm chứng bằng probe. Nếu chat mở suốt quá trình, nó giữ kết nối cũ; gửi lại prompt hoặc khởi động lại app.
+**`watch -auto` rotated but the prompt still fails.**
+The watcher changed the route and verified it with a probe. If the chat stayed open through the rotation, it holds the old connection; send the prompt again or restart the app.
 
-**Muốn lấy lại machine ID thật.**
-Không có gì bị thay đổi. `opencode-unlimited identity restore` (Windows) xoá state ảo; machine GUID của bạn vẫn đúng chỗ cũ.
+**Get my real machine ID back.**
+Nothing was changed. `opencode-unlimited identity restore` (Windows) deletes the virtual state; your machine GUID is exactly where it was.
 
-**`reset` báo `same egress block` dù IP đổi hẳn.**
-So sánh theo khối `/32`/`/64` — hai IP khác nhau có thể vẫn cùng bucket, đặc biệt IPv6 cùng `/64`.
+**`reset` says `same egress block` even though the IP changed completely.**
+Comparison is by `/32`/`/64` block — different IPs can still be the same bucket, especially IPv6 addresses sharing a `/64`.
 
-## Phát triển
+## Development
 
 ```bash
 node --check bin/opencode-unlimited lib/*.js plugins/*.js
@@ -212,32 +212,32 @@ node --test tests/
 ./bin/opencode-unlimited help
 ```
 
-Test dùng DB SQLite tạm (fixture) cho `db-tools`/`session-reid` cùng các test nhanh cho egress/log-watch/status; CI chạy chúng trên Windows lẫn POSIX. Lưu ý: test cần Node ≥ 22.5 vì `node:sqlite`.
+Tests use throwaway SQLite fixture databases for `db-tools`/`session-reid` plus quick tests for egress/log-watch/status; CI runs them on Windows and POSIX. Note: tests need Node ≥ 22.5 because of `node:sqlite`.
 
-## Cấu trúc repo
+## Repository layout
 
 ```
-bin/opencode-unlimited.ps1   CLI PowerShell (Windows, đầy đủ tính năng nhất)
-bin/opencode-unlimited       CLI Node.js (macOS/Linux) + launcher .cmd cho Windows
-lib/oc-info.js               Phát hiện schema/version/DB của OpenCode, snapshot DB
-lib/db-tools.js              Dọn lỗi limit đã lưu, verify/sửa lịch sử
-lib/session-reid.js          Đổi session/message ID kèm đối chiếu số dòng
-lib/model-switch.js          Chuyển model/provider cho session (Windows)
-lib/log-watch.js             Quét log tìm dòng limit
-lib/egress.js                Ledger theo ngày UTC của các khối IP
-lib/proxy-health.js          Hồ sơ sức khoẻ/quarantine của proxy
-lib/proxy-bridge.js          Bridge HTTP(S)/SOCKS5 cục bộ
-lib/identity.js              Identity thiết bị ảo (Windows)
-plugins/unlimited-shield.js  Plugin OpenCode: stamp project ID + session affinity
-tests/                       Test fixture Node
+bin/opencode-unlimited.ps1   PowerShell CLI (Windows, the most complete)
+bin/opencode-unlimited       Node.js CLI (macOS/Linux) + .cmd launcher for Windows
+lib/oc-info.js               OpenCode schema/version/DB detection, DB snapshots
+lib/db-tools.js              Stored limit-error cleanup, history verify/repair
+lib/session-reid.js          Session/message ID rewrite with row-count checks
+lib/model-switch.js          Per-session model/provider switching (Windows)
+lib/log-watch.js             Log scanning for limit lines
+lib/egress.js                Per-UTC-day ledger of egress blocks
+lib/proxy-health.js          Proxy health records / quarantine
+lib/proxy-bridge.js          Local HTTP(S)/SOCKS5 bridge
+lib/identity.js              Virtual device identity (Windows)
+plugins/unlimited-shield.js  OpenCode plugin: stamps project ID + session affinity
+tests/                       Node fixture tests
 ```
 
 ## Disclaimer
 
-Chỉ dùng cho mục đích học tập và nghiên cứu. Không liên kết, không được chứng thực hay hỗ trợ bởi OpenCode hay bất kỳ đối tác nào của họ; mọi thương hiệu thuộc về chủ sở hữu.
+For learning and research purposes only. Not affiliated with, endorsed by, or supported by OpenCode or any of their partners; all trademarks belong to their respective owners.
 
-- Công cụ không mở khoá bất kỳ quyền lợi nào. Giới hạn free do máy chủ OpenCode thực thi và vẫn còn hiệu lực.
-- Không sửa machine ID, registry hay bất kỳ định danh hệ thống nào. Identity được xoay là file cục bộ của chính công cụ này.
-- Việc sử dụng có thể vi phạm điều khoản dịch vụ của nhà cung cấp. Đó là trách nhiệm của bạn, kể cả mọi hệ quả gồm hạn chế tài khoản.
-- Cung cấp "nguyên trạng", không bảo hành và không chịu trách nhiệm cho hư hại, mất dữ liệu hay hành động trên tài khoản. Tự chịu rủi ro.
-- Chủ sở hữu quyền và muốn gỡ bỏ? Mở issue, sẽ được xử lý ngay, không tranh cãi.
+- This tool unlocks no entitlement. The free limit is enforced by OpenCode's servers and stays in force.
+- It changes no machine ID, registry entry, or system identifier. The identity it rotates is this tool's own local file.
+- Use may violate the provider's terms of service. That is your responsibility, including any consequences such as account restrictions.
+- Provided "as is", without warranty, and with no liability for damage, data loss, or actions taken on accounts. Use at your own risk.
+- Rights holder who wants this removed? Open an issue, it will be handled immediately, no argument.
