@@ -53,6 +53,10 @@ jobs:
           powershell -NoProfile -ExecutionPolicy Bypass -File bin/opencode-unlimited.ps1 help
           node bin/opencode-unlimited help
 
+      - name: unit tests
+        shell: pwsh
+        run: node --test tests/
+
   check-posix:
     runs-on: macos-latest
     steps:
@@ -78,4 +82,7 @@ jobs:
         run: |
           chmod +x bin/opencode-unlimited install.sh
           ./bin/opencode-unlimited help
+
+      - name: unit tests
+        run: node --test tests/
 

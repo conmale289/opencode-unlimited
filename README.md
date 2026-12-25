@@ -117,7 +117,7 @@ Step by step:
    opencode-unlimited reset "C:\my\project"
    ```
 
-   That rotates the local device id, removes the stored limit errors, re-ids the sessions in that folder without touching their messages, and switches to the next proxy in your pool if you added one. It also prints the egress address before and after, so you can see whether the IP really moved.
+   That rotates the local device id, removes the stored limit errors, re-ids the sessions in that folder without touching their messages, and switches to the next proxy in your pool if you added one. It also prints the egress address before and after, so you can see whether the IP really moved. Before any database write, a snapshot is saved next to the database (`opencode.db.before-<action>-<timestamp>.bak`) — restore by copying it back while OpenCode is closed.
 4. **Open OpenCode again.** The banner is gone and you are on the new block.
 
 If step 3 says `same egress block`, step 2 did not work. Same block means same bucket, and that bucket stays spent until 00:00 UTC. Change the connection again, then re-run `reset`.
@@ -136,7 +136,7 @@ opencode-unlimited watch -follow -auto   # tail, and rotate the moment it lands
 
 `watch` reads OpenCode's own log, so it costs zero messages. It only treats a line as a real limit when the line starts with `level=ERROR` — the log also records command text, and a naive text match would fire on any command that mentions the phrase. `-auto` verifies the new route with one probe message, deletes the probe session afterwards, and stops once the route is open. Rotation is capped at five moves per thirty minutes.
 
-Running `opencode-unlimited on` starts exactly this watcher in the background and adds the logon task, so you do not have to keep a terminal open.
+Running `opencode-unlimited on` starts exactly this watcher in the background and adds the logon task, so you do not have to keep a terminal open. (Windows only: on macOS/Linux `on` enables the plugin and `watch -follow` stays in the foreground — run it in a terminal or `tmux`/`nohup`.)
 
 ### The shield plugin
 

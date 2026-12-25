@@ -48,6 +48,40 @@ if (!fs.existsSync(path.join(rootDir, "lib", "proxy-bridge.js"))) {
 const bridgeJs = path.join(rootDir, "lib", "proxy-bridge.js");
 const bundledPlugin = path.join(rootDir, "plugins", "unlimited-shield.js");
 
+let libBackupDatabase = null;
+let egressLib = null;
+let logWatchLib = null;
+try {
+  const ocInfo = require(path.join(rootDir, "lib", "oc-info.js"));
+  libBackupDatabase = ocInfo.backupDatabase;
+  egressLib = require(path.join(rootDir, "lib", "egress.js"));
+  logWatchLib = require(path.join(rootDir, "lib", "log-watch.js"));
+} catch {}
+
+function backupDbFile(dbPath, label) {
+  if (!dbPath || !fs.existsSync(dbPath)) return null;
+  if (libBackupDatabase) return libBackupDatabase(dbPath, label);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const safe = String(label || "rewrite").replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "") || "rewrite";
+  let dest = dbPath + ".before-" + safe + "-" + stamp + ".bak";
+  for (let n = 1; fs.existsSync(dest); n += 1) dest = dbPath + ".before-" + safe + "-" + stamp + "-" + n + ".bak";
+  fs.copyFileSync(dbPath, dest);
+  return dest;
+}
+
+function runFile(file, args, opts) {
+  return childProcess.execFileSync(file, args, opts);
+}
+
+function whichBinary(name) {
+  const finder = process.platform === "win32" ? "where" : "which";
+  const out = childProcess.execFileSync(finder, [name], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"]
+  }).trim().split(/\r?\n/)[0];
+  return out && fs.existsSync(out) ? out : "";
+}
+
 function writeStep(text) {
   console.log(text);
 }
@@ -130,12 +164,8 @@ function saveConfig(cfg) {
 
 function resolveOpenCode() {
   try {
-    const whichCmd = process.platform === "win32" ? "where opencode" : "which opencode";
-    const out = childProcess.execSync(whichCmd, {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim().split(/\r?\n/)[0];
-    if (out && fs.existsSync(out)) return out;
+    const out = whichBinary("opencode");
+    if (out) return out;
   } catch {}
 
   const candidates = [
@@ -166,12 +196,8 @@ function resolveOpenCode() {
 
 function getCurl() {
   try {
-    const cmd = process.platform === "win32" ? "where curl.exe" : "which curl";
-    const out = childProcess.execSync(cmd, {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim().split(/\r?\n/)[0];
-    if (out && fs.existsSync(out)) return out;
+    const out = whichBinary(process.platform === "win32" ? "curl.exe" : "curl");
+    if (out) return out;
   } catch {}
   return "";
 }
@@ -224,7 +250,7 @@ function getOrgId(cfg) {
   if (cfg.orgId) return cfg.orgId;
   try {
     const oc = resolveOpenCode();
-    const raw = childProcess.execSync(`"${oc}" api get /api/provider`, {
+    const raw = runFile(oc, ["api", "get", "/api/provider"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 10000
@@ -394,9 +420,12 @@ function updateProjectIds(targetDirectory) {
     writeWarn("node 22.5+ required for -Db rotation, skipped");
     return false;
   }
+  let db = null;
   try {
+    const backup = backupDbFile(dbPath, "project-rotate");
+    if (backup) writeInfo(`backup   : ${backup}`);
     const { DatabaseSync } = require("node:sqlite");
-    const db = new DatabaseSync(dbPath);
+    db = new DatabaseSync(dbPath);
     const want = targetDirectory ? convertToDbPath(targetDirectory) : "";
     let targetIds = [];
     if (want) {
@@ -471,6 +500,10 @@ function updateProjectIds(targetDirectory) {
     writeOk(`projects rotated: ${renamed}, rows updated: ${touched}`);
     return true;
   } catch (err) {
+    if (db) {
+      try { db.exec("rollback"); } catch {}
+      try { db.close(); } catch {}
+    }
     writeBad("failed to update project IDs: " + err.message);
     return false;
   }
@@ -479,9 +512,12 @@ function updateProjectIds(targetDirectory) {
 function removeStuckErrors() {
   const dbPath = getDatabasePath();
   if (!dbPath || !testNodeSqlite()) return;
+  let db = null;
   try {
+    const backup = backupDbFile(dbPath, "clear-stuck");
+    if (backup) writeInfo(`backup   : ${backup}`);
     const { DatabaseSync } = require("node:sqlite");
-    const db = new DatabaseSync(dbPath);
+    db = new DatabaseSync(dbPath);
     let removed = 0;
     const patterns = ["%FreeUsageLimitError%", "%provider.free-limit%", "%Free usage limit reached%"];
     const tables = db.prepare("select name from sqlite_master where type='table'").all();
@@ -503,8 +539,13 @@ function removeStuckErrors() {
       db.prepare("update session_v2 set idle_outcome = 'succeeded' where idle_outcome = 'failed'").run();
     } catch {}
     db.close();
+    db = null;
     writeInfo(`stuck limit rows removed: ${removed}`);
-  } catch {}
+  } catch {
+    if (db) {
+      try { db.close(); } catch {}
+    }
+  }
 }
 
 function installSlashCommand() {
@@ -517,6 +558,8 @@ function installSlashCommand() {
   const defs = {
     "opencode-unlimited": { args: "status", desc: "OpenCode free-tier helper - project id, egress ip, bucket" },
     "opencode-unlimited:test": { args: "test", desc: "check the free bucket on this IP (free)" },
+    "opencode-unlimited:usage": { args: "usage", desc: "egress block and spent ledger today (no message spent)" },
+    "opencode-unlimited:watch": { args: "watch", desc: "check the log for a free-limit error (no -follow in chat)" },
     "opencode-unlimited:reset": { args: "reset", desc: "rotate a project (path optional), clear stuck limit errors" },
     "opencode-unlimited:id": { args: "id", desc: "rotate a project id, pass a folder to pick which" }
   };
@@ -661,9 +704,9 @@ function setServiceEnv(name, value) {
   const oc = resolveOpenCode();
   try {
     if (!value) {
-      childProcess.execSync(`"${oc}" service unset env ${name}`, { stdio: "ignore" });
+      runFile(oc, ["service", "unset", "env", name], { stdio: "ignore" });
     } else {
-      childProcess.execSync(`"${oc}" service set env ${name} "${value}"`, { stdio: "ignore" });
+      runFile(oc, ["service", "set", "env", name, value], { stdio: "ignore" });
     }
   } catch {}
 }
@@ -672,7 +715,7 @@ function restartService() {
   const oc = resolveOpenCode();
   writeInfo("restarting background service");
   try {
-    childProcess.execSync(`"${oc}" service restart`, { stdio: "ignore" });
+    runFile(oc, ["service", "restart"], { stdio: "ignore" });
   } catch {
     writeWarn("service restart failed");
   }
@@ -786,12 +829,8 @@ function applyProxy(cfg) {
 
 function getWarpCli() {
   try {
-    const cmd = process.platform === "win32" ? "where warp-cli.exe" : "which warp-cli";
-    const out = childProcess.execSync(cmd, {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"]
-    }).trim().split(/\r?\n/)[0];
-    if (out && fs.existsSync(out)) return out;
+    const out = whichBinary(process.platform === "win32" ? "warp-cli.exe" : "warp-cli");
+    if (out) return out;
   } catch {}
 
   const candidates = [
@@ -972,7 +1011,7 @@ function cmdStatus() {
   const id = getIdentity();
   if (id) {
     writeInfo(`project id : ${id.projectId}`);
-    writeInfo(`directory  : ${id.directory}`);
+    if (id.directory && fs.existsSync(id.directory)) writeInfo(`directory  : ${id.directory}`);
     writeInfo(`updated    : ${id.createdAt}`);
   } else {
     writeWarn("no identity yet, run: opencode-unlimited id");
@@ -988,7 +1027,8 @@ function cmdStatus() {
   }
   writeStep("");
   writeStep("network");
-  writeInfo(`egress ip  : ${getEgressIp(cfg.proxy)}`);
+  const ipNow = getEgressIp(cfg.proxy);
+  writeInfo(`egress ip  : ${ipNow}`);
   writeInfo(`ipMode     : ${cfg.ipMode}`);
   writeInfo(`upstream   : ${cfg.proxy ? cfg.proxy : "none (manual)"}`);
   const bridgePid = getBridgePid();
@@ -1000,18 +1040,29 @@ function cmdStatus() {
   const warp = getWarpCli();
   writeInfo(`warp-cli   : ${warp ? warp : "not installed (optional)"}`);
   writeStep("");
-  writeStep("direct api");
-  const probe = invokeQuotaProbe(cfg);
-  cfg.lastBucket = probe.state;
-  const ip = getEgressIp(cfg.proxy);
-  cfg.lastIp = ip;
+  writeStep("egress ledger");
+  cfg.lastIp = ipNow;
   saveConfig(cfg);
-  if (probe.state === "fresh") {
-    writeOk(getBucketLabel(probe.state));
+  if (egressLib) {
+    try {
+      const ledger = egressLib.show();
+      const check = ipNow && ipNow !== "unavailable" ? egressLib.check({ ip: ipNow }) : null;
+      writeInfo(`today       : ${ledger.day}   blocks seen ${ledger.total}   spent ${ledger.spent}`);
+      writeInfo(`next reset  : 00:00 UTC, in ${formatCountdown(ledger.secondsToReset)}`);
+      if (check && check.spent) {
+        writeWarn("SPENT - a refusal was recorded today on this block (from the app or watch, never from a direct-api probe)");
+      } else if (check && check.known) {
+        writeOk("no refusal recorded today on this block");
+      } else {
+        writeInfo("nothing recorded today on this block yet");
+      }
+    } catch {
+      writeWarn("ledger unreadable");
+    }
   } else {
-    writeWarn(getBucketLabel(probe.state));
+    writeWarn("ledger unavailable (lib/egress.js missing next to this CLI)");
   }
-  writeInfo("app quota   : not measured here, see: opencode-unlimited test -live");
+  writeInfo("details     : opencode-unlimited usage (the app quota itself is only measured by usage -live)");
 }
 
 function cmdOn() {
@@ -1121,9 +1172,9 @@ function cmdWarp(rest) {
   switch (sub) {
     case "on":
       try {
-        childProcess.execSync(`"${warp}" mode proxy`, { stdio: "ignore" });
-        childProcess.execSync(`"${warp}" proxy port 40000`, { stdio: "ignore" });
-        childProcess.execSync(`"${warp}" connect`, { stdio: "ignore" });
+        runFile(warp, ["mode", "proxy"], { stdio: "ignore" });
+        runFile(warp, ["proxy", "port", "40000"], { stdio: "ignore" });
+        runFile(warp, ["connect"], { stdio: "ignore" });
       } catch {}
       cfg.proxy = "socks5://127.0.0.1:40000";
       cfg.ipMode = "warp";
@@ -1134,7 +1185,7 @@ function cmdWarp(rest) {
       break;
     case "off":
       try {
-        childProcess.execSync(`"${warp}" disconnect`, { stdio: "ignore" });
+        runFile(warp, ["disconnect"], { stdio: "ignore" });
       } catch {}
       stopBridge();
       cfg.proxy = "";
@@ -1148,12 +1199,12 @@ function cmdWarp(rest) {
       writeInfo("reconnecting warp, this can change the egress ip");
       const before = getEgressIp(cfg.proxy);
       try {
-        childProcess.execSync(`"${warp}" disconnect`, { stdio: "ignore" });
+        runFile(warp, ["disconnect"], { stdio: "ignore" });
       } catch {}
       let startWait = Date.now();
       while (Date.now() - startWait < 2000) {}
       try {
-        childProcess.execSync(`"${warp}" connect`, { stdio: "ignore" });
+        runFile(warp, ["connect"], { stdio: "ignore" });
       } catch {}
       startWait = Date.now();
       while (Date.now() - startWait < 4000) {}
@@ -1168,7 +1219,7 @@ function cmdWarp(rest) {
     }
     default:
       try {
-        const out = childProcess.execSync(`"${warp}" status`, { encoding: "utf8" });
+        const out = runFile(warp, ["status"], { encoding: "utf8" });
         out.split("\n").filter((l) => l.trim()).forEach((l) => writeInfo(l));
       } catch (e) {
         writeWarn("warp status error: " + e.message);
@@ -1233,7 +1284,7 @@ function cmdDoctor() {
   writeInfo(`opencode   : ${oc}`);
 
   try {
-    const info = childProcess.execSync(`"${oc}" api get /api/info`, {
+    const info = runFile(oc, ["api", "get", "/api/info"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
       timeout: 5000
@@ -1253,7 +1304,7 @@ function cmdDoctor() {
     writeOk(`plugin     : loaded and active (hooks ${Array.isArray(plLive.hooks) ? plLive.hooks.join(", ") : ""})`);
   } else {
     try {
-      const pluginsRaw = childProcess.execSync(`"${oc}" api get /api/plugin`, {
+      const pluginsRaw = runFile(oc, ["api", "get", "/api/plugin"], {
         encoding: "utf8",
         stdio: ["ignore", "pipe", "ignore"],
         timeout: 5000
@@ -1342,6 +1393,149 @@ function cmdUninstall() {
   writeInfo(`repo kept, delete manually if you want: ${rootDir}`);
 }
 
+function formatCountdown(totalSeconds) {
+  const s = Math.max(0, Number(totalSeconds) || 0);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return h > 0 ? `${h}h ${m}m` : m > 0 ? `${m}m ${sec}s` : `${sec}s`;
+}
+
+function cmdUsage(rest) {
+  const lowered = (rest || []).map((arg) => String(arg).toLowerCase());
+  if (lowered.includes("-live") || lowered.includes("--live") || lowered.includes("-check")) {
+    cmdTest(rest);
+    return;
+  }
+  const cfg = getConfig();
+  const ip = getEgressIp(cfg.proxy);
+  const id = getIdentity();
+  let ledger = null;
+  let check = null;
+  if (egressLib) {
+    try {
+      ledger = egressLib.show();
+      if (ip && ip !== "unavailable") check = egressLib.check({ ip });
+    } catch {}
+  }
+  writeStep("==> usage");
+  writeInfo(`egress ip  : ${ip}`);
+  if (check) {
+    writeInfo(`block     : ${check.block || "unknown"}`);
+    writeInfo(`block state: ${check.spent ? "spent (refused today)" : check.known ? "known, open" : "not in today's ledger"}`);
+  }
+  if (ledger) {
+    writeInfo(`ledger     : ${ledger.spent}/${ledger.total} blocks spent today (${ledger.day})`);
+    writeInfo(`reset in   : ${formatCountdown(ledger.secondsToReset)} (UTC midnight, ${ledger.nextResetUtc})`);
+    if (ledger.blocks && ledger.blocks.length) {
+      for (const row of ledger.blocks.slice(0, 5)) {
+        writeInfo(`  ${row.block} ${row.spent ? "SPENT" : "open"} refused=${row.refused} ok=${row.open}${row.country ? " " + row.country : ""}`);
+      }
+    }
+  }
+  if (check && check.spent) {
+    writeWarn("a refusal was recorded today on this block (recorded from the app or watch only; direct-api probes never write to this ledger)");
+  } else if (check && check.known) {
+    writeOk("no refusal recorded today on this block");
+  }
+  if (id && id.projectId) writeInfo(`project id : ${id.projectId}`);
+  writeInfo("deep check : opencode-unlimited usage -live (uses one message; the direct api has its own quota and proves nothing about the app)");
+  writeInfo("per-block reset is UTC midnight, rotation help: opencode-unlimited reset [path]");
+}
+
+let watchLastRotateAt = 0;
+
+function watchRotateOnce() {
+  const now = Date.now();
+  if (now - watchLastRotateAt < 60000) {
+    writeInfo("watch -auto: rotation already done in the last 60s, waiting");
+    return;
+  }
+  watchLastRotateAt = now;
+  writeWarn("watch -auto: free limit seen in log, rotating");
+  const cfg = getConfig();
+  const ip = getEgressIp(cfg.proxy);
+  if (egressLib && ip && ip !== "unavailable") {
+    try { egressLib.record({ ip, status: 429 }); } catch {}
+  }
+  cmdId([]);
+  removeStuckErrors();
+  if (cfg.proxy) {
+    applyProxy(cfg);
+    restartService();
+  }
+  writeOk("watch -auto: rotated, retry your prompt (change proxy/WARP if the block is spent)");
+}
+
+function cmdWatch(rest) {
+  const args = (rest || []).map((arg) => String(arg).toLowerCase());
+  const follow = args.includes("-follow") || args.includes("--follow") || args.includes("-f");
+  const auto = args.includes("-auto") || args.includes("--auto");
+  const fromStart = args.includes("-reset") || args.includes("--reset") || args.includes("-from-start");
+  let intervalSec = 3;
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "-interval" && args[i + 1]) intervalSec = Math.max(1, Number(args[i + 1]) || 3);
+    if (args[i].startsWith("-interval=")) intervalSec = Math.max(1, Number(args[i].slice(10)) || 3);
+  }
+  if (!logWatchLib) {
+    writeBad("log-watch helper unavailable (lib/log-watch.js missing next to this CLI)");
+    return;
+  }
+  writeStep("==> watch" + (follow ? " (following, Ctrl-C to stop)" : "") + (auto ? " -auto" : ""));
+  writeInfo(`log dir  : ${logWatchLib.LOG_DIR}`);
+  let firstScan = true;
+  let lastError = "";
+  const doScan = () => {
+    let result;
+    try {
+      result = logWatchLib.scan({ reset: firstScan && fromStart });
+    } catch (e) {
+      if (lastError !== e.message) {
+        writeWarn("watch scan failed: " + e.message);
+        lastError = e.message;
+      }
+      return;
+    }
+    firstScan = false;
+    if (result.error) {
+      if (lastError !== result.error) {
+        writeWarn("watch: " + result.error + " in " + logWatchLib.LOG_DIR + " (start opencode once so it writes a log)");
+        lastError = result.error;
+      }
+      return;
+    }
+    lastError = "";
+    for (const event of result.events || []) {
+      const when = event.at ? String(event.at) : "now";
+      const message = event.message || event.reason || event.text || "";
+      if (event.kind === "rotate") writeWarn(`[${when}] LIMIT ${message}`);
+      else if (event.kind === "ask") writeInfo(`[${when}] rate-limited ${message}`);
+      else writeInfo(`[${when}] ${message}`);
+    }
+    if ((result.counts && result.counts.rotate > 0)) {
+      if (auto) watchRotateOnce();
+      else {
+        writeInfo("a free-limit error is in the log. Rotate with: opencode-unlimited reset");
+        writeInfo("watch it happen automatically next time with: watch -follow -auto");
+      }
+    }
+    if (!follow) {
+      writeInfo(`log file : ${result.file}`);
+      writeInfo(`events   : rotate=${result.counts.rotate} ask=${result.counts.ask} noop=${result.counts.noop} (offset ${result.from} -> ${result.offset}/${result.size})`);
+    }
+  };
+  doScan();
+  if (!follow) return;
+  const timer = setInterval(doScan, intervalSec * 1000);
+  const stop = () => {
+    clearInterval(timer);
+    writeInfo("watch stopped");
+    process.exit(0);
+  };
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+}
+
 function cmdHelp() {
   writeStep("opencode-unlimited <command>");
   writeStep("");
@@ -1350,6 +1544,8 @@ function cmdHelp() {
   writeInfo("id [path] [-Db]      rotate the header id, or one project by folder");
   writeInfo("test [-live]         direct probe (free) or a real app check (costs 1 message)");
   writeInfo("status               identity, plugin, network, bucket");
+  writeInfo("usage [-live]        egress block and spent ledger today (no message spent); -live costs 1 message");
+  writeInfo("watch [-follow] [-auto] [-reset]  watch the log for a free-limit error; -auto rotates");
   writeInfo("plugin [action]      shield plugin: install, off, verify, status");
   writeInfo("on | off             enable or disable the identity plugin");
   writeInfo("proxy set <url>      route opencode through socks5:// or http://");
@@ -1379,6 +1575,12 @@ switch (command) {
     break;
   case "status":
     cmdStatus();
+    break;
+  case "usage":
+    cmdUsage(rest);
+    break;
+  case "watch":
+    cmdWatch(rest);
     break;
   case "plugin":
     cmdPlugin(rest);
