@@ -1333,6 +1333,13 @@ function Cmd-Watch {
         if ($first) {
             Write-Info ("log    : " + $scan.file)
             Write-Info ("offset : " + $scan.from + " -> " + $scan.offset)
+            if ($follow) {
+                Write-Info "tailing new lines only; a refusal already in the log needs -all to rescan it"
+            }
+            $daemonPid = Get-WatcherPid
+            if ($daemonPid -gt 0 -and (Get-Process -Id $daemonPid -ErrorAction SilentlyContinue)) {
+                Write-Warn2 ("background watcher already running (pid " + $daemonPid + "): both watchers share one log offset, so this one may never see the line - stop it first with: opencode-unlimited off")
+            }
             $first = $false
             $scanArgs = @("scan")
         }

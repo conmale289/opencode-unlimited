@@ -1937,6 +1937,7 @@ function cmdWatch(rest) {
   writeStep("==> watch" + (follow ? " (following, Ctrl-C to stop)" : "") + (auto ? " -auto" : ""));
   writeInfo(`log dir  : ${logWatchLib.LOG_DIR}`);
   let firstScan = true;
+  let tailHintShown = false;
   let lastError = "";
   const doScan = () => {
     let result;
@@ -1979,6 +1980,10 @@ function cmdWatch(rest) {
         writeInfo("a free-limit error is in the log. Rotate with: opencode-unlimited reset");
         writeInfo("watch it happen automatically next time with: watch -follow -auto");
       }
+    }
+    if (follow && !tailHintShown) {
+      tailHintShown = true;
+      writeInfo("tailing new lines only; a refusal already in the log needs watch -reset to rescan it");
     }
     if (!follow) {
       writeInfo(`log file : ${result.file}`);
