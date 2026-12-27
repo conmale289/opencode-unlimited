@@ -99,7 +99,7 @@ opencode-unlimited watch -follow -auto   # tự xoay ngay khi limit rơi vào lo
 opencode-unlimited watch -reset          # quét lại phần log gần đây (POSIX; Windows: -all)
 ```
 
-Trên Windows, `opencode-unlimited on` khởi động đúng watcher này chạy nền kèm logon task. Trên macOS/Linux, `watch -install` đăng ký một service launchd (macOS) hoặc systemd user (Linux) chạy `watch -follow -auto`; `watch -uninstall` để gỡ.
+Trên Windows, `opencode-unlimited on` khởi động đúng watcher này chạy nền kèm logon task. Trên macOS/Linux, `watch -install` đăng ký một service launchd (macOS) hoặc systemd user (Linux) chạy `watch -follow -auto`; `watch -uninstall` để gỡ. Chỉ chạy một watcher live tại một thời điểm: daemon nền và `watch -follow` thủ công dùng chung một log offset, nên bản thủ công từ chối khởi động khi bản nền đang sống (quét một lần bằng `-all`/`-reset` vẫn được phép). Nếu daemon không xoay ở event bạn kỳ vọng, đọc log của nó (`unlimited-watch.log` trên Windows) — gate xoay cho phép 5 lượt mỗi 30 phút.
 
 ## Lệnh
 

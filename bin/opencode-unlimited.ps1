@@ -1320,6 +1320,15 @@ function Cmd-Watch {
     $helper = Join-Path $script:Root "lib\log-watch.js"
     if (-not (Test-Path $helper)) { Write-Bad ("missing helper: " + $helper); return }
     Write-Step "==> free limit watcher"
+    $daemonPid = Get-WatcherPid
+    $daemonAlive = $daemonPid -gt 0 -and (Get-Process -Id $daemonPid -ErrorAction SilentlyContinue)
+    if ($follow -and -not $all -and $daemonAlive) {
+        Write-Bad ("background watcher already running (pid " + $daemonPid + ") and owns the shared log offset")
+        Write-Info "a second manual watcher would miss lines the daemon already consumed"
+        Write-Info ("let the daemon drive (its log: " + $script:WatchLogFile + "), or stop it first with: opencode-unlimited off")
+        Write-Info "a one-time rescan is still allowed: watch -all"
+        return
+    }
     $scanArgs = @("scan")
     if ($all) { $scanArgs += "--reset" }
     $first = $true
@@ -1336,9 +1345,8 @@ function Cmd-Watch {
             if ($follow) {
                 Write-Info "tailing new lines only; a refusal already in the log needs -all to rescan it"
             }
-            $daemonPid = Get-WatcherPid
-            if ($daemonPid -gt 0 -and (Get-Process -Id $daemonPid -ErrorAction SilentlyContinue)) {
-                Write-Warn2 ("background watcher already running (pid " + $daemonPid + "): both watchers share one log offset, so this one may never see the line - stop it first with: opencode-unlimited off")
+            if ($daemonAlive) {
+                Write-Warn2 ("background watcher already running (pid " + $daemonPid + "): this run is a one-time rescan only - for live tailing stop the daemon first with: opencode-unlimited off")
             }
             $first = $false
             $scanArgs = @("scan")

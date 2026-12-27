@@ -1912,6 +1912,21 @@ function cmdWatchService(install) {
   writeOk(`watch service removed: ${target.file}`);
 }
 
+function watchServiceActive() {
+  const target = watchServiceTarget();
+  try {
+    if (target.kind === "launchd") {
+      childProcess.execFileSync("launchctl", ["list", target.label], { stdio: "ignore", timeout: 5000 });
+      return true;
+    }
+    if (target.kind === "systemd") {
+      childProcess.execFileSync("systemctl", ["--user", "is-active", "--quiet", "opencode-unlimited-watch.service"], { stdio: "ignore", timeout: 5000 });
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
 function cmdWatch(rest) {
   const args = (rest || []).map((arg) => String(arg).toLowerCase());
   if (args.includes("-install") || args.includes("--install")) {
@@ -1925,6 +1940,13 @@ function cmdWatch(rest) {
   const follow = args.includes("-follow") || args.includes("--follow") || args.includes("-f");
   const auto = args.includes("-auto") || args.includes("--auto");
   const fromStart = args.includes("-reset") || args.includes("--reset") || args.includes("-from-start");
+  if (follow && !fromStart && watchServiceActive()) {
+    writeBad("the background watch service is already running and owns the shared log offset");
+    writeInfo("a second manual watcher would miss lines the service already consumed");
+    writeInfo("let the service drive (its log: " + path.join(configDir, "unlimited-watch-service.log") + "), or remove it with: watch -uninstall");
+    writeInfo("a one-time rescan is still allowed: watch -reset");
+    return;
+  }
   let intervalSec = 3;
   for (let i = 0; i < args.length; i += 1) {
     if (args[i] === "-interval" && args[i + 1]) intervalSec = Math.max(1, Number(args[i + 1]) || 3);

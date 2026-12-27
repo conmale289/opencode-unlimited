@@ -8,7 +8,7 @@ const { execFileSync } = require("node:child_process");
 const root = path.join(__dirname, "..");
 const bin = path.join(root, "bin", "opencode-unlimited");
 
-function makeWorld(lines) {
+function makeWorld(lines, extraEnv = {}) {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "oc-watch-"));
   const configHome = path.join(tmp, "config");
   const dataHome = path.join(tmp, "data");
@@ -28,6 +28,7 @@ function makeWorld(lines) {
     XDG_CONFIG_HOME: configHome,
     XDG_DATA_HOME: dataHome,
     PATH: "",
+    ...extraEnv,
   };
   const run = (...args) => execFileSync(process.execPath, [bin, ...args], { encoding: "utf8", env, timeout: 30000 });
   return { tmp, configDir, run };
@@ -47,6 +48,16 @@ test("watch -auto does not rotate on backlog events from days ago", () => {
   assert.match(out, /LIMIT/);
   assert.ok(!out.includes("rotating project identity"), out);
   assert.ok(!fs.existsSync(path.join(world.configDir, "identity.json")), "identity must not rotate for stale backlog");
+});
+
+test("watch -follow refuses to compete with a running background service", { skip: process.platform === "win32" }, () => {
+  const stubDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-stubbin-"));
+  const tool = process.platform === "darwin" ? "launchctl" : "systemctl";
+  fs.writeFileSync(path.join(stubDir, tool), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const world = makeWorld([lineAt(Date.now() - 1000, "Free usage limit reached")], { PATH: stubDir });
+  const out = world.run("watch", "-follow", "-auto");
+  assert.match(out, /already running and owns the shared log offset/);
+  assert.ok(!fs.existsSync(path.join(world.configDir, "identity.json")), "refused watcher must not rotate");
 });
 
 test("watch -auto rotates on a fresh limit event", () => {

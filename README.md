@@ -99,7 +99,7 @@ opencode-unlimited watch -follow -auto   # rotate the moment a limit lands in th
 opencode-unlimited watch -reset          # rescan the recent backlog (POSIX; Windows: -all)
 ```
 
-On Windows, `opencode-unlimited on` starts exactly this watcher in the background and adds the logon task, so you do not have to keep a terminal open. On macOS/Linux, `watch -install` registers a launchd (macOS) or systemd user (Linux) service that runs `watch -follow -auto`; `watch -uninstall` removes it.
+On Windows, `opencode-unlimited on` starts exactly this watcher in the background and adds the logon task, so you do not have to keep a terminal open. On macOS/Linux, `watch -install` registers a launchd (macOS) or systemd user (Linux) service that runs `watch -follow -auto`; `watch -uninstall` removes it. Run only one live watcher at a time: the background daemon/service and a manual `watch -follow` share a single log offset, so the manual one refuses to start while the background one is alive (one-time rescans with `-all`/`-reset` are still allowed). If the daemon did not rotate on an event you expected, read its log (`unlimited-watch.log` on Windows) — the rotation gate allows 5 moves per 30 minutes.
 
 ## Commands
 
