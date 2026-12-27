@@ -1958,16 +1958,24 @@ function cmdWatch(rest) {
       return;
     }
     lastError = "";
+    const now = Date.now();
+    let freshRotate = false;
     for (const event of result.events || []) {
       const when = event.at ? String(event.at) : "now";
       const message = event.message || event.reason || event.text || "";
-      if (event.kind === "rotate") writeWarn(`[${when}] LIMIT ${message}`);
-      else if (event.kind === "ask") writeInfo(`[${when}] rate-limited ${message}`);
+      const reason = event.reason && !message.includes(event.reason) ? ` (${event.reason})` : "";
+      if (event.kind === "rotate") {
+        const at = event.at ? Date.parse(event.at) : NaN;
+        if (!Number.isFinite(at) || (now - at >= 0 && now - at <= 180000)) freshRotate = true;
+        writeWarn(`[${when}] LIMIT ${message}${reason}`);
+      } else if (event.kind === "ask") writeInfo(`[${when}] rate-limited ${message}${reason}`);
       else writeInfo(`[${when}] ${message}`);
     }
     if ((result.counts && result.counts.rotate > 0)) {
-      if (auto) watchRotateOnce();
-      else {
+      if (auto && freshRotate) watchRotateOnce();
+      else if (auto) {
+        writeInfo(`watch -auto: ${result.counts.rotate} old limit event(s) in the backlog, not rotating on stale log lines`);
+      } else {
         writeInfo("a free-limit error is in the log. Rotate with: opencode-unlimited reset");
         writeInfo("watch it happen automatically next time with: watch -follow -auto");
       }
