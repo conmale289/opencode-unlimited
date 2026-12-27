@@ -1263,8 +1263,13 @@ function Invoke-Hunt($cfg, [int]$Tries, [int]$Minutes, [string]$Country, [string
             }
             continue
         }
-        Write-Warn2 ("  probe unconfirmed: " + $app.Reason)
-        return $trace
+        if ($app.Reason -match "binary not found") {
+            Write-Warn2 ("  probe unavailable (" + $app.Reason + "), route taken on trust")
+            return $trace
+        }
+        Write-Warn2 ("  probe failed (" + $app.Reason + "), rejecting this route")
+        Set-ProxyHealth $cfg.proxy $false 0 "probe"
+        continue
     }
     Write-Bad "hunt: no usable route found"
     return $null
@@ -1470,7 +1475,7 @@ function Get-UserAgent {
 
 function Test-LimitOutput([string]$Text) {
     if (-not $Text) { return $false }
-    return ($Text -match "FreeUsageLimit|Free usage limit|free messages|free tier")
+    return ($Text -match "FreeUsageLimit|Free usage limit|free messages|free tier|not available in your country|OpenCode Go is active|switch to an OpenCode Go model")
 }
 
 function Remove-ProbeSession([string]$OpenCode, [string]$SessionId) {

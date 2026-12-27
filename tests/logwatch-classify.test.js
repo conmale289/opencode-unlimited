@@ -42,6 +42,20 @@ test("ordinary WARN noise stays noop", () => {
   assert.equal(result.events.length, 0);
 });
 
+test("'model not available in your country' is a rotate (route unsuitable)", () => {
+  const line =
+    'timestamp=2026-12-27T10:00:00.000Z level=ERROR run=abc123 message="Failed to drain Session" cause="AI.Error: This model is not available in your country"';
+  const result = scanLines([line]);
+  assert.equal(result.counts.rotate, 1, JSON.stringify(result.events));
+});
+
+test("'OpenCode Go is active' alone is a rotate, even at WARN", () => {
+  const line =
+    'timestamp=2026-12-27T10:00:00.000Z level=WARN run=abc123 message="OpenCode Go is active. Switch to an OpenCode Go model with ctrl+x m to continue."';
+  const result = scanLines([line]);
+  assert.equal(result.counts.rotate, 1, JSON.stringify(result.events));
+});
+
 test("insufficient Zen balance is not a free-limit rotate", () => {
   const line =
     'timestamp=2026-12-27T10:00:00.000Z level=ERROR run=abc123 message="Failed to drain Session" cause="AI.Error: Insufficient balance. This request is pay-as-you-go"';

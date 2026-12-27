@@ -207,7 +207,7 @@ function runLiveLimitCheck(cfg) {
       timeout: 45000
     });
     const out = (res.stdout || "") + "\n" + (res.stderr || "");
-    if (/Free usage limit reached|used today's free messages/i.test(out)) {
+    if (/Free usage limit reached|used today's free messages|not available in your country|OpenCode Go is active|switch to an OpenCode Go model/i.test(out)) {
       return { ok: false, limited: true, out };
     }
     if (res.status === 0 && /\bok\b/i.test(out)) return { ok: true, limited: false, out };
@@ -1577,7 +1577,7 @@ function cmdRun(rest) {
     try {
       const res = childProcess.spawnSync(oc, rest, { encoding: "utf8", stdio: "pipe" });
       const out = (res.stdout || "") + "\n" + (res.stderr || "");
-      if (/Free usage limit reached|used today's free messages/i.test(out)) {
+      if (/Free usage limit reached|used today's free messages|not available in your country|OpenCode Go is active|switch to an OpenCode Go model/i.test(out)) {
         writeWarn(`free limit hit (attempt ${attempt}/3)`);
         cmdId([]);
         const cfg = getConfig();
