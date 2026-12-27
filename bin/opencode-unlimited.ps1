@@ -1222,6 +1222,8 @@ function Invoke-Hunt($cfg, [int]$Tries, [int]$Minutes, [string]$Country, [string
     $avoid = Get-EgressIp $cfg.proxy -Force
     $same = 0
     $burned = 0
+    $sawTrace = $false
+    $refreshed = $false
     for ($attempt = 1; $attempt -le $Tries; $attempt++) {
         if (((Get-Date) - $started).TotalMinutes -gt $Minutes) {
             Write-Warn2 "hunt: time is up"
@@ -1231,9 +1233,20 @@ function Invoke-Hunt($cfg, [int]$Tries, [int]$Minutes, [string]$Country, [string
         $trace = Invoke-EgressRotation $cfg $avoid $Country $Prefix -NoRestart:$NoRestart -Tries $Tries
         if (-not $trace) {
             Write-Warn2 "  no route matched"
+            if ($attempt -ge $Tries -and -not $sawTrace -and -not $refreshed) {
+                $refreshed = $true
+                Write-Info "every pool proxy timed out, refreshing the free-proxy lists and retrying once"
+                $count = Update-ProxyList $cfg -Force
+                if ($count -gt 0) {
+                    $attempt = 0
+                    Start-Sleep -Seconds 2
+                    continue
+                }
+            }
             Start-Sleep -Seconds 2
             continue
         }
+        $sawTrace = $true
         if ($avoid -and (Test-SameBlock $trace.Ip $avoid)) {
             $same += 1
             Write-Warn2 ("  same block as before (" + $same + "/3)")

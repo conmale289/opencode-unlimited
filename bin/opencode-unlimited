@@ -2382,6 +2382,12 @@ function cmdHunt(rest) {
   saveConfig(cfg);
   applyProxy(cfg);
   restartService();
+  if (!lowered.includes("-refreshed")) {
+    writeInfo("every pool proxy timed out, refreshing the free-proxy lists and retrying once");
+    refreshPoolCache(cfg, null);
+    cmdHunt([...rest, "-Refreshed"]);
+    return;
+  }
   writeBad(`hunt: no open route in ${tried} tries, previous route restored`);
 }
 
