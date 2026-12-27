@@ -123,7 +123,7 @@ function traceVia(proxyUrl) {
 function healthRecord(url, ok, ms, reason) {
   if (!proxyHealthLib || !url) return;
   try {
-    proxyHealthLib.record(url, ok, { ms, reason: reason || "" });
+    proxyHealthLib.record({ url, ok, ms, reason: reason || "" });
   } catch {}
 }
 
@@ -1410,7 +1410,7 @@ function cmdProxyStats(cfg) {
   }
   const shown = proxyHealthLib.show(poolEntries(cfg));
   writeInfo(`health file: ${shown.file}`);
-  writeInfo(`total ${shown.total}  usable ${shown.usable}  held ${shown.held}`);
+  writeInfo(`total ${shown.total}  usable ${shown.usable}  untried ${shown.untried || 0}  held ${shown.held}`);
   for (const row of shown.rows) {
     const state = row.quarantined ? `QUARANTINED until ${new Date(row.until).toISOString()}` : `ok=${row.ok} fail=${row.fail} ${row.ms}ms${row.reason ? " " + row.reason : ""}`;
     writeInfo(`  ${row.url}  ${state}`);

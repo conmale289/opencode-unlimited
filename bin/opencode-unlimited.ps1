@@ -1990,7 +1990,7 @@ function Cmd-Status {
     Write-Info ("autostart  : " + (Get-AutoStartState))
     $health = Get-ProxyHealthReport $cfg
     if ($health) {
-        Write-Info ("pool health: " + $health.usable + " usable, " + $health.held + " parked of " + $health.total)
+        Write-Info ("pool health: " + $health.usable + " usable, " + $health.untried + " untried, " + $health.held + " parked of " + $health.total)
     } else {
         Write-Info "pool health: no pool yet"
     }
@@ -2172,7 +2172,7 @@ function Invoke-AutoSetup($cfg, [switch]$KeepId, [switch]$NoReid, [switch]$NoPro
     if ($pool.Count -gt 0) {
         $report = Get-ProxyHealthReport $cfg
         $tail = ""
-        if ($report) { $tail = ", " + $report.usable + " usable, " + $report.held + " parked" }
+        if ($report) { $tail = ", " + $report.usable + " usable, " + $report.untried + " untried, " + $report.held + " parked" }
         Write-Ok ([string]$pool.Count + " candidates" + $tail)
     } else {
         Write-Warn2 "no proxy list came back, the machine keeps its own route"
@@ -2314,7 +2314,7 @@ function Show-ProxyStats($cfg) {
         Write-Info "opencode-unlimited proxy pool fetch"
         return
     }
-    Write-Info ("pool    : " + $report.total + " entries, " + $report.usable + " usable, " + $report.held + " parked")
+    Write-Info ("pool    : " + $report.total + " entries, " + $report.usable + " usable, " + $report.untried + " untried, " + $report.held + " parked")
     $index = 0
     foreach ($row in @($report.detail | Select-Object -First 40)) {
         $index++
