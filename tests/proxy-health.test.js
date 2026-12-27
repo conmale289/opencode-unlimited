@@ -13,6 +13,7 @@ const health = require(path.join(__dirname, "..", "lib", "proxy-health.js"));
 const A = "http://203.0.113.10:8080";
 const B = "http://203.0.113.11:8080";
 const C = "http://203.0.113.12:8080";
+const D = "http://203.0.113.13:8080";
 
 test("untried entries are not counted as usable", () => {
   const shown = health.show([A, B, C]);
@@ -34,10 +35,13 @@ test("repeated failures quarantine the entry out of usable", () => {
   const shownBefore = health.show([B]);
   assert.equal(shownBefore.untried, 1);
   for (let i = 0; i < 6; i += 1) health.record({ url: B, ok: false, ms: 6000, reason: "timeout" });
-  const shown = health.show([A, B, C]);
+  health.record({ url: D, ok: false, ms: 6000, reason: "timeout" }); // one fail, below quarantine (limit 2)
+  const shown = health.show([A, B, C, D]);
   assert.equal(shown.usable, 1); // only A
   assert.equal(shown.held, 1); // B quarantined
   assert.equal(shown.untried, 1); // C still never tried
+  assert.equal(shown.failed, 1); // D tried once, not yet quarantined
+  assert.equal(shown.usable + shown.untried + shown.failed + shown.held, shown.total);
   const rowB = shown.rows.find((row) => row.url === B);
   assert.equal(rowB.quarantined, true);
 });

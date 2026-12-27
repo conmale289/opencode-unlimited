@@ -1410,7 +1410,7 @@ function cmdProxyStats(cfg) {
   }
   const shown = proxyHealthLib.show(poolEntries(cfg));
   writeInfo(`health file: ${shown.file}`);
-  writeInfo(`total ${shown.total}  usable ${shown.usable}  untried ${shown.untried || 0}  held ${shown.held}`);
+  writeInfo(`total ${shown.total}  usable ${shown.usable}  untried ${shown.untried || 0}  failed ${shown.failed || 0}  held ${shown.held}`);
   for (const row of shown.rows) {
     const state = row.quarantined ? `QUARANTINED until ${new Date(row.until).toISOString()}` : `ok=${row.ok} fail=${row.fail} ${row.ms}ms${row.reason ? " " + row.reason : ""}`;
     writeInfo(`  ${row.url}  ${state}`);
